@@ -6,9 +6,9 @@ use sqlx::{
 use std::str::FromStr;
 
 use crate::models::{
-    AuthorProvenance, PrFileDiff, PrRelationship, ProviderConfig, PullRequest, ReplyDraft,
-    Repository, RuleEvaluation, StaticFlag, TriageRun, ValidationGate, ValidationMetrics,
-    ValidationProfile,
+    AuthorProvenance, PrComment, PrFileDiff, PrRelationship, ProviderConfig, PullRequest,
+    ReplyDraft, Repository, RuleEvaluation, StaticFlag, TriageRun, ValidationGate,
+    ValidationMetrics, ValidationProfile,
 };
 
 async fn ensure_column(pool: &SqlitePool, table: &str, col: &str, def: &str) -> Result<()> {
@@ -55,6 +55,7 @@ pub async fn init_db(db_path: &str) -> Result<SqlitePool> {
     ensure_column(&pool, "pull_requests", "github_check_status", "TEXT").await?;
     ensure_column(&pool, "pull_requests", "github_check_url", "TEXT").await?;
     ensure_column(&pool, "pull_requests", "synced_labels_json", "TEXT NOT NULL DEFAULT '[]'").await?;
+    ensure_column(&pool, "pull_requests", "comments_json", "TEXT NOT NULL DEFAULT '[]'").await?;
     ensure_column(&pool, "triage_runs", "used_worktree", "INTEGER NOT NULL DEFAULT 0").await?;
     ensure_column(&pool, "validation_gates", "runner_kind", "TEXT NOT NULL DEFAULT 'none'").await?;
     ensure_column(&pool, "validation_gates", "runner_command", "TEXT NOT NULL DEFAULT ''").await?;
@@ -188,6 +189,37 @@ pub async fn list_pull_requests(
     Ok(rows.into_iter().map(row_to_pr).collect())
 }
 
+pub async fn list_all_pull_requests(
+    pool: &SqlitePool,
+    include_closed: bool,
+) -> Result<Vec<PullRequest>> {
+    let query = if include_closed {
+        "SELECT * FROM pull_requests ORDER BY updated_at DESC, number DESC"
+    } else {
+        "SELECT * FROM pull_requests WHERE state = 'open' ORDER BY updated_at DESC, number DESC"
+    };
+    let rows = sqlx::query(query).fetch_all(pool).await?;
+    Ok(rows.into_iter().map(row_to_pr).collect())
+}
+
+pub async fn update_pr_comments(
+    pool: &SqlitePool,
+    pr_id: &str,
+    comments: &[PrComment],
+) -> Result<()> {
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "UPDATE pull_requests SET comments_json = ?, comments_count = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(serde_json::to_string(comments)?)
+    .bind(comments.len() as i64)
+    .bind(&now)
+    .bind(pr_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn get_pull_request(pool: &SqlitePool, pr_id: &str) -> Result<Option<PullRequest>> {
     let row = sqlx::query("SELECT * FROM pull_requests WHERE id = ?")
         .bind(pr_id)
@@ -203,6 +235,7 @@ fn row_to_pr(r: sqlx::sqlite::SqliteRow) -> PullRequest {
     let flags_str: String = r.get("static_flags_json");
     let prov_str: String = r.get("author_provenance_json");
     let synced_labels_str: String = r.get("synced_labels_json");
+    let comments_str: String = r.get("comments_json");
     let is_draft_int: i64 = r.get("is_draft");
     PullRequest {
         id: r.get("id"),
@@ -228,6 +261,7 @@ fn row_to_pr(r: sqlx::sqlite::SqliteRow) -> PullRequest {
         labels: serde_json::from_str::<Vec<String>>(&labels_str).unwrap_or_default(),
         commits_count: r.get("commits_count"),
         comments_count: r.get("comments_count"),
+        comments: serde_json::from_str::<Vec<PrComment>>(&comments_str).unwrap_or_default(),
         html_url: r.get("html_url"),
         static_flags: serde_json::from_str::<Vec<StaticFlag>>(&flags_str).unwrap_or_default(),
         github_check_status: r.get("github_check_status"),
@@ -244,9 +278,9 @@ pub async fn upsert_pull_request(pool: &SqlitePool, pr: &PullRequest) -> Result<
             id, repo_id, number, title, body, author, author_association, author_merged_prs,
             author_provenance_json, state, is_draft, head_sha, head_ref, base_branch, ci_status,
             additions, deletions, changed_files_count, files_json, linked_issues_json, labels_json,
-            commits_count, comments_count, html_url, static_flags_json, github_check_status,
-            github_check_url, synced_labels_json, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            commits_count, comments_count, comments_json, html_url, static_flags_json,
+            github_check_status, github_check_url, synced_labels_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(repo_id, number) DO UPDATE SET
             title = excluded.title,
             body = excluded.body,
@@ -264,6 +298,7 @@ pub async fn upsert_pull_request(pool: &SqlitePool, pr: &PullRequest) -> Result<
             labels_json = excluded.labels_json,
             commits_count = excluded.commits_count,
             comments_count = excluded.comments_count,
+            comments_json = excluded.comments_json,
             static_flags_json = excluded.static_flags_json,
             updated_at = excluded.updated_at",
     )
@@ -290,6 +325,7 @@ pub async fn upsert_pull_request(pool: &SqlitePool, pr: &PullRequest) -> Result<
     .bind(serde_json::to_string(&pr.labels)?)
     .bind(pr.commits_count)
     .bind(pr.comments_count)
+    .bind(serde_json::to_string(&pr.comments)?)
     .bind(&pr.html_url)
     .bind(serde_json::to_string(&pr.static_flags)?)
     .bind(&pr.github_check_status)

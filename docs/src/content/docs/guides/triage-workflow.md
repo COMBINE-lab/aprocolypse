@@ -66,3 +66,26 @@ Clicking **Safe Merge** is enabled only when all five pre-flight checks pass:
 5. Fresh triage matching the current `head_sha` with category `fast_track_safe` or risk score `<= 25`.
 
 Maintainers can expand the pre-flight checklist and choose **Maintainer Override & Merge Anyway** when appropriate. In the **Reply Drafter** tab, you pick an intent (`request_validation`, `request_changes`, `proof_of_understanding`, `close_duplicate`, or `approve_note`), generate a rule-cited Markdown reply using your selected AI provider, edit the text directly, and post to GitHub only when satisfied.
+
+## PR conversation timeline and unified multi-repo inbox
+
+Each PR Inspector includes a **Discussion** tab showing the opening PR description together with synced issue comments and inline review comments. Click **Refresh Comments** to pull new replies from GitHub without re-syncing the whole repository.
+
+If you maintain several repositories, choose **All Repositories [Inbox]** from the top-left repo switcher. The Triage Queue then aggregates open PRs across every synced repository with repo badges on each card and full search filtering by repository name.
+
+## Keyboard shortcuts
+
+Press `?` anywhere in the dashboard to display the shortcut sheet:
+
+| Key | Action |
+| :--- | :--- |
+| `j` / `k` or `↓` / `↑` | Select next / previous PR in the filtered queue |
+| `/` | Focus the PR search filter |
+| `1` | Open Triage & Rules tab |
+| `2` or `d` | Open Diff & Flags tab |
+| `3` or `c` | Open Discussion timeline tab |
+| `4` or `g` | Open Validation Gates tab |
+| `5` or `r` | Open Reply Drafter tab |
+| `t` | Run Re-Triage / Delta Re-Triage on the selected PR |
+| `m` | Run Guardrailed Safe Merge (opens pre-flight checklist if blocked) |
+| `?` / `Esc` | Toggle or close the shortcut sheet |

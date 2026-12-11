@@ -5,7 +5,21 @@ description: Build and run aPRocolypse locally as a single binary or in developm
 
 `aPRocolypse` runs locally on macOS or Linux and stores state in a single SQLite file (`aprocolypse.db`). No hosted backend or third-party GitHub App installation is required.
 
-## Prerequisites
+## Precompiled binaries (GitHub Releases)
+
+Tagged releases publish standalone single binaries (with the React/TypeScript UI already embedded) for macOS Apple Silicon (`aarch64-apple-darwin`) and Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) on the [GitHub Releases](https://github.com/COMBINE-lab/aprocolypse/releases) page:
+
+```bash
+tar -xzf aprocolypse-v0.2.0-aarch64-apple-darwin.tar.gz
+cd aprocolypse-v0.2.0-aarch64-apple-darwin
+./aprocolypse serve --port 8787
+```
+
+No Rust or Node.js installation is required when running a precompiled release binary.
+
+## Building from source
+
+### Prerequisites
 
 - **Rust toolchain** (`rustc` and `cargo`, edition 2024; tested with Rust 1.95)
 - **Node.js 20+** (only needed when compiling the React/TypeScript frontend bundle)

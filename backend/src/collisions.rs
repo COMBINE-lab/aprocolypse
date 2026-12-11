@@ -330,6 +330,7 @@ mod tests {
             labels: vec![],
             commits_count: 1,
             comments_count: 0,
+            comments: vec![],
             html_url: "".into(),
             static_flags: vec![],
             github_check_status: None,

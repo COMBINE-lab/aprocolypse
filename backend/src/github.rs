@@ -9,8 +9,8 @@ use tokio::process::Command;
 
 use crate::db;
 use crate::models::{
-    AuthorProvenance, GithubAuthStatus, PrFileDiff, ProvenanceSignal, PullRequest, Repository,
-    RulePack, TriageRun, ValidationGate,
+    AuthorProvenance, GithubAuthStatus, PrComment, PrFileDiff, ProvenanceSignal, PullRequest,
+    Repository, RulePack, TriageRun, ValidationGate,
 };
 use crate::rule_packs::{self, RemotePackRef};
 use crate::scanner;
@@ -379,6 +379,90 @@ pub async fn resolve_remote_pack(pool: &SqlitePool, pack_ref: &str) -> Result<Ru
     Ok(pack)
 }
 
+pub async fn fetch_pr_comments(
+    client: &Client,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    number: i64,
+) -> Vec<PrComment> {
+    let mut all: Vec<PrComment> = Vec::new();
+
+    // 1. Issue-level PR discussion comments
+    let issue_url = format!(
+        "https://api.github.com/repos/{owner}/{name}/issues/{number}/comments?per_page=30"
+    );
+    let mut req = client
+        .get(&issue_url)
+        .header("Accept", "application/vnd.github+json");
+    if let Some(t) = token {
+        req = req.bearer_auth(t);
+    }
+    if let Ok(resp) = req.send().await
+        && resp.status().is_success()
+        && let Ok(items) = resp.json::<Vec<Value>>().await
+    {
+        for c in items {
+            all.push(PrComment {
+                id: format!("ic-{}", c["id"].as_i64().unwrap_or(0)),
+                author: c["user"]["login"].as_str().unwrap_or("unknown").into(),
+                author_association: c["author_association"].as_str().unwrap_or("NONE").into(),
+                body: c["body"].as_str().unwrap_or("").into(),
+                created_at: c["created_at"].as_str().unwrap_or("").into(),
+                html_url: c["html_url"].as_str().unwrap_or("").into(),
+                is_review_comment: false,
+                path: None,
+            });
+        }
+    }
+
+    // 2. Inline code review comments
+    let rev_url = format!(
+        "https://api.github.com/repos/{owner}/{name}/pulls/{number}/comments?per_page=30"
+    );
+    let mut r_req = client
+        .get(&rev_url)
+        .header("Accept", "application/vnd.github+json");
+    if let Some(t) = token {
+        r_req = r_req.bearer_auth(t);
+    }
+    if let Ok(resp) = r_req.send().await
+        && resp.status().is_success()
+        && let Ok(items) = resp.json::<Vec<Value>>().await
+    {
+        for c in items {
+            all.push(PrComment {
+                id: format!("rc-{}", c["id"].as_i64().unwrap_or(0)),
+                author: c["user"]["login"].as_str().unwrap_or("unknown").into(),
+                author_association: c["author_association"].as_str().unwrap_or("NONE").into(),
+                body: c["body"].as_str().unwrap_or("").into(),
+                created_at: c["created_at"].as_str().unwrap_or("").into(),
+                html_url: c["html_url"].as_str().unwrap_or("").into(),
+                is_review_comment: true,
+                path: c["path"].as_str().map(String::from),
+            });
+        }
+    }
+
+    all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    all
+}
+
+pub async fn refresh_comments_for_pr(
+    pool: &SqlitePool,
+    repo: &Repository,
+    pr: &PullRequest,
+) -> Result<Vec<PrComment>> {
+    if repo.source == "demo" {
+        return Ok(pr.comments.clone());
+    }
+    let token = resolve_github_token(pool).await.map(|(t, _)| t);
+    let client = gh_client()?;
+    let comments = fetch_pr_comments(&client, token.as_deref(), &repo.owner, &repo.name, pr.number).await;
+    db::update_pr_comments(pool, &pr.id, &comments).await?;
+    Ok(comments)
+}
+
 pub async fn sync_github_repository(
     pool: &SqlitePool,
     owner: &str,
@@ -572,6 +656,8 @@ pub async fn sync_github_repository(
         )
         .await;
 
+        let comments = fetch_pr_comments(&client, token.as_deref(), owner, name, number).await;
+
         let mut pr = PullRequest {
             id: format!("{}-pr-{}", repo.id, number),
             repo_id: repo.id.clone(),
@@ -595,7 +681,8 @@ pub async fn sync_github_repository(
             linked_issues,
             labels,
             commits_count: item["commits"].as_i64().unwrap_or(1),
-            comments_count: item["comments"].as_i64().unwrap_or(0),
+            comments_count: comments.len() as i64,
+            comments,
             html_url: item["html_url"].as_str().unwrap_or("").into(),
             static_flags: vec![],
             github_check_status: None,
@@ -618,6 +705,7 @@ pub async fn sync_github_repository(
 
 /// Mirrors validation gates to a GitHub commit status (`aprocolypse/validation-gates`)
 /// and applies structured triage/gate labels on maintainer approval.
+#[allow(clippy::too_many_arguments)]
 pub async fn sync_pr_status_and_labels(
     pool: &SqlitePool,
     repo: &Repository,

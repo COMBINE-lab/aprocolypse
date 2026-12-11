@@ -52,8 +52,10 @@ All endpoints listen on `http://127.0.0.1:8787` by default and return JSON.
 
 | Method & path | Purpose |
 | :--- | :--- |
+| `GET /api/prs/all` | Aggregate PRs across all synced repositories (Unified Inbox). |
 | `GET /api/repos/{repo_id}/prs` | List PRs with latest triage, delta status, collision count, gate counts, and merge preflight. |
-| `GET /api/prs/{pr_id}` | Full PR detail: diffs, AST flags, provenance, triage history, collisions, gates, and drafts. |
+| `GET /api/prs/{pr_id}` | Full PR detail: diffs, comments, AST flags, provenance, triage history, collisions, gates, and drafts. |
+| `POST /api/prs/{pr_id}/refresh-comments` | Pull fresh GitHub issue and inline review comments for a single PR. |
 | `POST /api/prs/{pr_id}/triage` | Run single-PR triage with optional `provider_id`. |
 | `POST /api/repos/{repo_id}/triage-batch` | Batch-triage selected or all open PRs; emits live SSE progress. |
 | `GET /api/events/triage` | Server-Sent Events stream (`event: triage_progress`). |

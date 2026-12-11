@@ -29,6 +29,22 @@ pub struct PrFileDiff {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrComment {
+    pub id: String,
+    pub author: String,
+    #[serde(default)]
+    pub author_association: String,
+    pub body: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub html_url: String,
+    #[serde(default)]
+    pub is_review_comment: bool,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StaticFlag {
     pub code: String,
     pub title: String,
@@ -102,6 +118,8 @@ pub struct PullRequest {
     pub labels: Vec<String>,
     pub commits_count: i64,
     pub comments_count: i64,
+    #[serde(default)]
+    pub comments: Vec<PrComment>,
     pub html_url: String,
     pub static_flags: Vec<StaticFlag>,
     #[serde(default)]
@@ -495,6 +513,10 @@ pub struct MergePreflight {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrDashboardItem {
     pub pr: PullRequest,
+    #[serde(default)]
+    pub repo_full_name: String,
+    #[serde(default)]
+    pub repo_source: String,
     pub latest_triage: Option<TriageRun>,
     pub needs_retriage: bool,
     pub collision_count: usize,

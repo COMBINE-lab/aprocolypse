@@ -35,13 +35,26 @@ import type {
 import { CategoryBadge, CiBadge, GateStatusPill, RiskBar, SeverityPill } from './Badges';
 import { DiffViewer } from './DiffViewer';
 
-type TabId = 'triage' | 'diff' | 'gates' | 'reply';
+type TabId = 'triage' | 'diff' | 'discussion' | 'gates' | 'reply';
+
+export interface InspectorCommandSignal {
+  seq: number;
+  action:
+    | 'tab:triage'
+    | 'tab:diff'
+    | 'tab:discussion'
+    | 'tab:gates'
+    | 'tab:reply'
+    | 'triage'
+    | 'merge';
+}
 
 export function PrInspector({
   prId,
   activeProvider,
   profiles,
   repoSource,
+  commandSignal,
   onMutated,
   onOpenCollisions,
   onSelectPr,
@@ -51,6 +64,7 @@ export function PrInspector({
   activeProvider: ProviderConfig | null;
   profiles: ValidationProfile[];
   repoSource: 'github' | 'demo';
+  commandSignal?: InspectorCommandSignal | null;
   onMutated: () => void;
   onOpenCollisions: () => void;
   onSelectPr: (id: string) => void;
@@ -108,6 +122,57 @@ export function PrInspector({
     setShowPreflight(false);
     loadDetail();
   }, [prId]);
+
+  useEffect(() => {
+    if (!commandSignal) return;
+    switch (commandSignal.action) {
+      case 'tab:triage':
+        setTab('triage');
+        break;
+      case 'tab:diff':
+        setTab('diff');
+        break;
+      case 'tab:discussion':
+        setTab('discussion');
+        break;
+      case 'tab:gates':
+        setTab('gates');
+        break;
+      case 'tab:reply':
+        setTab('reply');
+        break;
+      case 'triage':
+        if (detail && busy === null) {
+          void handleRunTriage();
+        }
+        break;
+      case 'merge':
+        if (detail && busy === null) {
+          if (detail.merge_preflight.safe_to_merge && detail.pr.state === 'open') {
+            void handleMerge(false);
+          } else {
+            setShowPreflight(true);
+            onNotify('Safe merge guardrails not yet satisfied — inspect pre-flight checks.', true);
+          }
+        }
+        break;
+    }
+  }, [commandSignal?.seq]);
+
+  async function handleRefreshComments() {
+    if (!detail) return;
+    setBusy('comments');
+    try {
+      const res = await api.refreshPrComments(detail.pr.id);
+      await loadDetail();
+      onMutated();
+      onNotify(`Loaded ${res.comments.length} comment(s) for PR #${detail.pr.number}.`);
+    } catch (e: unknown) {
+      onNotify(e instanceof Error ? e.message : 'Failed to refresh comments', true);
+    } finally {
+      setBusy(null);
+    }
+  }
 
   if (loading || !detail) {
     return (
@@ -490,7 +555,7 @@ export function PrInspector({
         )}
 
         {/* Inspector Tabs */}
-        <div className="flex items-center gap-1 pt-1">
+        <div className="flex items-center gap-1 pt-1 flex-wrap">
           {(
             [
               { id: 'triage', label: 'Triage & Rules', icon: <Bot className="w-3.5 h-3.5" /> },
@@ -500,6 +565,11 @@ export function PrInspector({
                 icon: <FileCode2 className="w-3.5 h-3.5" />,
               },
               {
+                id: 'discussion',
+                label: `Discussion (${pr.comments?.length ?? pr.comments_count})`,
+                icon: <MessageSquare className="w-3.5 h-3.5" />,
+              },
+              {
                 id: 'gates',
                 label: `Validation Gates (${validation_gates.length})`,
                 icon: <FlaskConical className="w-3.5 h-3.5" />,
@@ -507,7 +577,7 @@ export function PrInspector({
               {
                 id: 'reply',
                 label: `Reply Drafter`,
-                icon: <MessageSquare className="w-3.5 h-3.5" />,
+                icon: <Send className="w-3.5 h-3.5" />,
               },
             ] as const
           ).map((t) => (
@@ -791,6 +861,107 @@ export function PrInspector({
         )}
 
         {tab === 'diff' && <DiffViewer files={pr.files} flags={pr.static_flags} />}
+
+        {tab === 'discussion' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-cyan-300">
+                  PR Conversation Timeline ({pr.comments?.length ?? 0} comment(s))
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Synced issue and inline review comments—read context here without opening extra
+                  GitHub tabs.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  disabled={busy !== null}
+                  onClick={handleRefreshComments}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${busy === 'comments' ? 'animate-spin' : ''}`} />
+                  Refresh Comments
+                </button>
+                <button
+                  onClick={() => setTab('reply')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/35 cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  Draft Reply
+                </button>
+              </div>
+            </div>
+
+            {/* Opening PR body as timeline entry #0 */}
+            <div className="p-4 rounded-lg border border-slate-800 bg-[#111927] space-y-2">
+              <div className="flex items-center justify-between text-xs font-mono">
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-slate-100">@{pr.author}</span>
+                  <span className="px-1.5 py-0.5 text-[10px] rounded bg-slate-800 text-slate-300">
+                    AUTHOR · {pr.author_association}
+                  </span>
+                </div>
+                <span className="text-slate-500">{new Date(pr.created_at).toLocaleString()}</span>
+              </div>
+              <p className="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed">
+                {pr.body || 'No opening description.'}
+              </p>
+            </div>
+
+            {(!pr.comments || pr.comments.length === 0) ? (
+              <div className="p-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-lg">
+                No comments on PR #{pr.number} yet.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {pr.comments.map((c) => (
+                  <div
+                    key={c.id}
+                    className={`p-4 rounded-lg border space-y-2 ${
+                      c.author_association === 'OWNER' || c.author_association === 'MEMBER'
+                        ? 'border-cyan-500/30 bg-[#101b2c]'
+                        : 'border-slate-800 bg-[#111927]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap text-xs font-mono">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-slate-100">@{c.author}</span>
+                        {c.author_association && c.author_association !== 'NONE' && (
+                          <span className="px-1.5 py-0.5 text-[10px] rounded bg-slate-800 text-cyan-300">
+                            {c.author_association}
+                          </span>
+                        )}
+                        {c.is_review_comment && (
+                          <span className="px-1.5 py-0.5 text-[10px] rounded bg-violet-500/15 text-violet-300 border border-violet-500/30">
+                            review{c.path ? ` · ${c.path}` : ''}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 text-slate-500">
+                        <span>{new Date(c.created_at).toLocaleString()}</span>
+                        {c.html_url && (
+                          <a
+                            href={c.html_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="hover:text-cyan-300"
+                            title="Open comment on GitHub"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed">
+                      {c.body}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {tab === 'gates' && (
           <div className="space-y-4">

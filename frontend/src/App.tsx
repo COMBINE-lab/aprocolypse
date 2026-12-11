@@ -1,18 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Bot,
   FlaskConical,
   GitCompare,
   Inbox,
+  Keyboard,
   Layers,
   Settings,
   ShieldAlert,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { api } from './api';
 import { CollisionMap } from './components/CollisionMap';
-import { PrInspector } from './components/PrInspector';
+import { PrInspector, type InspectorCommandSignal } from './components/PrInspector';
 import { ProvidersSettings } from './components/ProvidersSettings';
 import { RulesStudio } from './components/RulesStudio';
 import { TriageQueue } from './components/TriageQueue';
@@ -26,6 +28,7 @@ import type {
 } from './types';
 
 type ViewId = 'queue' | 'collisions' | 'rules' | 'profiles' | 'settings';
+const ALL_REPOS_ID = '__all__';
 
 export default function App() {
   const initialParams = new URLSearchParams(window.location.search);
@@ -40,6 +43,7 @@ export default function App() {
   const [repos, setRepos] = useState<Repository[]>([]);
   const [activeRepoId, setActiveRepoId] = useState<string>('');
   const [prs, setPrs] = useState<PrDashboardItem[]>([]);
+  const [visiblePrIds, setVisiblePrIds] = useState<string[]>([]);
   const [selectedPrId, setSelectedPrId] = useState<string | null>(initialPr);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [includeClosed, setIncludeClosed] = useState(false);
@@ -50,13 +54,16 @@ export default function App() {
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const [sseStatus, setSseStatus] = useState<TriageProgressEvent | null>(null);
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [inspectorCmd, setInspectorCmd] = useState<InspectorCommandSignal | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  function notify(msg: string, isError = false) {
+  const notify = useCallback((msg: string, isError = false) => {
     setToast({ msg, isError });
     window.setTimeout(() => {
       setToast((prev) => (prev?.msg === msg ? null : prev));
     }, 4500);
-  }
+  }, []);
 
   async function bootstrap(preferRepoId?: string) {
     try {
@@ -91,6 +98,17 @@ export default function App() {
   async function loadPrsAndRules(repoId: string, closed = includeClosed) {
     if (!repoId) return;
     try {
+      if (repoId === ALL_REPOS_ID) {
+        const prRes = await api.listAllPrs(closed);
+        setPrs(prRes.items);
+        if (
+          prRes.items.length > 0 &&
+          (!selectedPrId || !prRes.items.some((i) => i.pr.id === selectedPrId))
+        ) {
+          setSelectedPrId(prRes.items[0].pr.id);
+        }
+        return;
+      }
       const [prRes, rulesRes] = await Promise.all([
         api.listPrs(repoId, closed),
         api.getRepoRules(repoId),
@@ -138,9 +156,23 @@ export default function App() {
     return () => es.close();
   }, []);
 
+  const isAllReposMode = activeRepoId === ALL_REPOS_ID;
+
+  const selectedPrItem = useMemo(
+    () => prs.find((i) => i.pr.id === selectedPrId) || null,
+    [prs, selectedPrId]
+  );
+
+  // Concrete repo ID for repo-scoped views (Collisions / Rules / Settings)
+  const effectiveSingleRepoId = useMemo(() => {
+    if (!isAllReposMode && activeRepoId) return activeRepoId;
+    if (selectedPrItem) return selectedPrItem.pr.repo_id;
+    return repos[0]?.id || '';
+  }, [isAllReposMode, activeRepoId, selectedPrItem, repos]);
+
   const activeRepo = useMemo(
-    () => repos.find((r) => r.id === activeRepoId) || null,
-    [repos, activeRepoId]
+    () => repos.find((r) => r.id === effectiveSingleRepoId) || null,
+    [repos, effectiveSingleRepoId]
   );
 
   const activeProvider = useMemo(
@@ -152,11 +184,96 @@ export default function App() {
     const open = prs.filter((i) => i.pr.state === 'open');
     const fastTrack = open.filter((i) => i.merge_preflight.safe_to_merge).length;
     const colliding = open.filter((i) => i.collision_count > 0).length;
-    const blockers = open.filter(
-      (i) => i.pr.static_flags.some((f) => f.severity === 'blocker')
+    const blockers = open.filter((i) =>
+      i.pr.static_flags.some((f) => f.severity === 'blocker')
     ).length;
     return { open: open.length, fastTrack, colliding, blockers };
   }, [prs]);
+
+  // Keyboard-first triage shortcuts (disabled when typing in inputs/textareas/selects)
+  useEffect(() => {
+    function sendInspector(action: InspectorCommandSignal['action']) {
+      setInspectorCmd((prev) => ({ seq: (prev?.seq || 0) + 1, action }));
+    }
+
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase() || '';
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        if (e.key === 'Escape') {
+          target?.blur();
+        }
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        setShowShortcuts(false);
+        return;
+      }
+      if (e.key === '?') {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+        return;
+      }
+      if (view !== 'queue') return;
+
+      if (e.key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      if (e.key === 'j' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const list = visiblePrIds.length > 0 ? visiblePrIds : prs.map((p) => p.pr.id);
+        if (list.length === 0) return;
+        const idx = selectedPrId ? list.indexOf(selectedPrId) : -1;
+        setSelectedPrId(list[(idx + 1) % list.length]);
+        return;
+      }
+
+      if (e.key === 'k' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const list = visiblePrIds.length > 0 ? visiblePrIds : prs.map((p) => p.pr.id);
+        if (list.length === 0) return;
+        const idx = selectedPrId ? list.indexOf(selectedPrId) : 0;
+        setSelectedPrId(list[(idx - 1 + list.length) % list.length]);
+        return;
+      }
+
+      switch (e.key) {
+        case '1':
+          sendInspector('tab:triage');
+          break;
+        case '2':
+        case 'd':
+          sendInspector('tab:diff');
+          break;
+        case '3':
+        case 'c':
+          sendInspector('tab:discussion');
+          break;
+        case '4':
+        case 'g':
+          sendInspector('tab:gates');
+          break;
+        case '5':
+        case 'r':
+          sendInspector('tab:reply');
+          break;
+        case 't':
+          sendInspector('triage');
+          break;
+        case 'm':
+          sendInspector('merge');
+          break;
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [view, visiblePrIds, prs, selectedPrId]);
 
   function handleToggleSelect(id: string) {
     setSelectedIds((prev) => {
@@ -168,17 +285,37 @@ export default function App() {
   }
 
   async function handleBatchTriage(ids: string[]) {
-    if (!activeRepoId || ids.length === 0) return;
+    if (ids.length === 0) return;
     setIsBatchRunning(true);
     try {
-      const res = await api.triageBatch(activeRepoId, ids, activeProvider?.id);
+      // Group by repo_id so batch triage works cleanly in All Repositories mode too
+      const byRepo = new Map<string, string[]>();
+      for (const id of ids) {
+        const item = prs.find((p) => p.pr.id === id);
+        const rid = item?.pr.repo_id || effectiveSingleRepoId;
+        if (!rid) continue;
+        const list = byRepo.get(rid) || [];
+        list.push(id);
+        byRepo.set(rid, list);
+      }
+
+      let completed = 0;
+      let requested = 0;
+      const errors: string[] = [];
+      for (const [rid, rIds] of byRepo.entries()) {
+        const res = await api.triageBatch(rid, rIds, activeProvider?.id);
+        completed += res.completed;
+        requested += res.requested;
+        errors.push(...res.errors);
+      }
+
       await loadPrsAndRules(activeRepoId);
       setSelectedIds(new Set());
       notify(
-        `Batch triage complete: ${res.completed}/${res.requested} PRs triaged${
-          res.errors.length > 0 ? ` (${res.errors.length} errors)` : ''
+        `Batch triage complete: ${completed}/${requested} PRs triaged${
+          errors.length > 0 ? ` (${errors.length} errors)` : ''
         }.`,
-        res.errors.length > 0
+        errors.length > 0
       );
     } catch (e: unknown) {
       notify(e instanceof Error ? e.message : 'Batch triage failed', true);
@@ -207,15 +344,18 @@ export default function App() {
             </div>
           </div>
 
-          {/* Repo Switcher */}
+          {/* Repo Switcher (includes All Repositories unified inbox) */}
           <select
             value={activeRepoId}
             onChange={(e) => {
               setActiveRepoId(e.target.value);
               setSelectedPrId(null);
             }}
-            className="text-xs font-mono px-2.5 py-1.5 rounded-md bg-[#111927] border border-slate-700/80 text-slate-100 max-w-[215px] shrink-0"
+            className="text-xs font-mono px-2.5 py-1.5 rounded-md bg-[#111927] border border-slate-700/80 text-slate-100 max-w-[225px] shrink-0"
           >
+            <option value={ALL_REPOS_ID}>
+              All Repositories ({repos.length}) [Inbox]
+            </option>
             {repos.map((r) => (
               <option key={r.id} value={r.id}>
                 {r.full_name} {r.source === 'demo' ? '[Demo Bio]' : '[GitHub]'}
@@ -342,6 +482,10 @@ export default function App() {
                 includeClosed={includeClosed}
                 onToggleIncludeClosed={setIncludeClosed}
                 isBatchRunning={isBatchRunning}
+                showRepoBadge={isAllReposMode}
+                searchInputRef={searchInputRef}
+                onVisiblePrIdsChange={setVisiblePrIds}
+                onOpenShortcuts={() => setShowShortcuts(true)}
               />
             </div>
             <div className="flex-1 min-w-0 h-full min-h-0 flex">
@@ -350,7 +494,12 @@ export default function App() {
                   prId={selectedPrId}
                   activeProvider={activeProvider}
                   profiles={profiles}
-                  repoSource={activeRepo?.source || 'demo'}
+                  repoSource={
+                    (selectedPrItem?.repo_source as 'github' | 'demo') ||
+                    activeRepo?.source ||
+                    'demo'
+                  }
+                  commandSignal={inspectorCmd}
                   onMutated={() => loadPrsAndRules(activeRepoId)}
                   onOpenCollisions={() => setView('collisions')}
                   onSelectPr={(id) => setSelectedPrId(id)}
@@ -366,10 +515,10 @@ export default function App() {
           </div>
         )}
 
-        {view === 'collisions' && activeRepoId && (
+        {view === 'collisions' && effectiveSingleRepoId && (
           <div className="flex-1 min-h-0">
             <CollisionMap
-              repoId={activeRepoId}
+              repoId={effectiveSingleRepoId}
               onInspectPr={(prId) => {
                 setSelectedPrId(prId);
                 setView('queue');
@@ -379,10 +528,10 @@ export default function App() {
           </div>
         )}
 
-        {view === 'rules' && activeRepoId && (
+        {view === 'rules' && effectiveSingleRepoId && (
           <div className="flex-1 min-h-0">
             <RulesStudio
-              repoId={activeRepoId}
+              repoId={effectiveSingleRepoId}
               activeProvider={activeProvider}
               onRulesChanged={setConflictCount}
               onNotify={notify}
@@ -416,6 +565,56 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* Keyboard Shortcuts Help Overlay */}
+      {showShortcuts && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowShortcuts(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-slate-700 bg-[#0e1523] p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                <Keyboard className="w-4 h-4 text-cyan-400" />
+                Keyboard Triage Shortcuts
+              </h3>
+              <button
+                onClick={() => setShowShortcuts(false)}
+                className="text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-2 text-xs">
+              {[
+                ['j / k or ↓ / ↑', 'Select next / previous PR in queue'],
+                ['/', 'Focus PR search filter'],
+                ['1', 'Triage & Rules tab'],
+                ['2 or d', 'Diff & AST Flags tab'],
+                ['3 or c', 'Discussion timeline tab'],
+                ['4 or g', 'Validation Gates tab'],
+                ['5 or r', 'Reply Drafter tab'],
+                ['t', 'Run Re-Triage / Delta Re-Triage on selected PR'],
+                ['m', 'Guardrailed Safe Merge (if all 5 checks pass)'],
+                ['? / Esc', 'Toggle or close this shortcut sheet'],
+              ].map(([keys, desc]) => (
+                <div
+                  key={keys}
+                  className="flex items-center justify-between py-1.5 border-b border-slate-800/80 last:border-0"
+                >
+                  <span className="text-slate-300">{desc}</span>
+                  <kbd className="px-2 py-0.5 rounded bg-[#152033] border border-slate-700 font-mono text-[11px] text-cyan-200">
+                    {keys}
+                  </kbd>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Live SSE Progress Toast */}
       {sseStatus && (

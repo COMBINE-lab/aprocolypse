@@ -23,9 +23,9 @@ use crate::db;
 use crate::demo_seed;
 use crate::github;
 use crate::models::{
-    MergeCheck, MergePreflight, PrDashboardItem, PrDetailResponse, PrRelationship, ProviderConfig,
-    PullRequest, ReplyDraft, RulePack, TriageProgressEvent, TriageRun, ValidationGate,
-    ValidationMetrics, ValidationProfile,
+    MergeCheck, MergePreflight, PrComment, PrDashboardItem, PrDetailResponse, PrRelationship,
+    ProviderConfig, PullRequest, ReplyDraft, RulePack, TriageProgressEvent, TriageRun,
+    ValidationGate, ValidationMetrics, ValidationProfile,
 };
 use crate::providers::{self, TriageContext};
 use crate::rule_packs;
@@ -82,9 +82,14 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/api/repos/demo/reset", post(reset_demo))
         .route("/api/repos/{repo_id}/local-path", put(set_repo_local_path))
         // PRs & triage
+        .route("/api/prs/all", get(list_all_prs))
         .route("/api/repos/{repo_id}/prs", get(list_repo_prs))
         .route("/api/repos/{repo_id}/triage-batch", post(triage_batch))
         .route("/api/prs/{pr_id}", get(get_pr_detail))
+        .route(
+            "/api/prs/{pr_id}/refresh-comments",
+            post(refresh_pr_comments),
+        )
         .route("/api/prs/{pr_id}/triage", post(triage_single_pr))
         .route("/api/prs/{pr_id}/merge", post(merge_pr))
         .route("/api/prs/{pr_id}/close", post(close_pr))
@@ -344,23 +349,25 @@ struct ListPrsQuery {
     include_closed: bool,
 }
 
-async fn list_repo_prs(
-    State(state): State<Arc<AppState>>,
-    Path(repo_id): Path<String>,
-    Query(q): Query<ListPrsQuery>,
-) -> ApiResult<serde_json::Value> {
-    let prs = db::list_pull_requests(&state.pool, &repo_id, q.include_closed).await?;
-    let rels = db::list_relationships(&state.pool, &repo_id).await?;
-
+async fn build_dashboard_items(
+    pool: &SqlitePool,
+    prs: Vec<PullRequest>,
+    repo_lookup: &HashMap<String, (String, String)>,
+    rels_by_repo: &HashMap<String, Vec<PrRelationship>>,
+) -> Result<Vec<PrDashboardItem>, ApiError> {
     let mut items = Vec::with_capacity(prs.len());
     for pr in prs {
-        let latest = db::latest_triage_for_pr(&state.pool, &pr.id).await?;
-        let pr_rels: Vec<PrRelationship> = rels
-            .iter()
-            .filter(|r| r.source_pr_id == pr.id || r.target_pr_id == pr.id)
-            .cloned()
-            .collect();
-        let gates = db::list_validation_gates_for_pr(&state.pool, &pr.id).await?;
+        let latest = db::latest_triage_for_pr(pool, &pr.id).await?;
+        let pr_rels: Vec<PrRelationship> = rels_by_repo
+            .get(&pr.repo_id)
+            .map(|rels| {
+                rels.iter()
+                    .filter(|r| r.source_pr_id == pr.id || r.target_pr_id == pr.id)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let gates = db::list_validation_gates_for_pr(pool, &pr.id).await?;
         let gates_passed = gates
             .iter()
             .filter(|g| g.status == "passed" || g.status == "waived")
@@ -371,9 +378,15 @@ async fn list_repo_prs(
             .map(|t| t.head_sha != pr.head_sha)
             .unwrap_or(false);
         let preflight = compute_merge_preflight(&pr, latest.as_ref(), &pr_rels, &gates);
+        let (repo_full_name, repo_source) = repo_lookup
+            .get(&pr.repo_id)
+            .cloned()
+            .unwrap_or_default();
 
         items.push(PrDashboardItem {
             pr,
+            repo_full_name,
+            repo_source,
             latest_triage: latest,
             needs_retriage,
             collision_count: pr_rels.len(),
@@ -383,8 +396,58 @@ async fn list_repo_prs(
             merge_preflight: preflight,
         });
     }
+    Ok(items)
+}
 
+async fn list_repo_prs(
+    State(state): State<Arc<AppState>>,
+    Path(repo_id): Path<String>,
+    Query(q): Query<ListPrsQuery>,
+) -> ApiResult<serde_json::Value> {
+    let repo = db::get_repository(&state.pool, &repo_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Repository not found"))?;
+    let prs = db::list_pull_requests(&state.pool, &repo_id, q.include_closed).await?;
+    let rels = db::list_relationships(&state.pool, &repo_id).await?;
+    let mut repo_lookup = HashMap::new();
+    repo_lookup.insert(repo.id.clone(), (repo.full_name, repo.source));
+    let mut rels_by_repo = HashMap::new();
+    rels_by_repo.insert(repo.id, rels);
+    let items = build_dashboard_items(&state.pool, prs, &repo_lookup, &rels_by_repo).await?;
     Ok(Json(json!({ "items": items })))
+}
+
+async fn list_all_prs(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ListPrsQuery>,
+) -> ApiResult<serde_json::Value> {
+    let repos = db::list_repositories(&state.pool).await?;
+    let mut repo_lookup = HashMap::new();
+    let mut rels_by_repo = HashMap::new();
+    for r in repos {
+        let rels = db::list_relationships(&state.pool, &r.id).await?;
+        rels_by_repo.insert(r.id.clone(), rels);
+        repo_lookup.insert(r.id, (r.full_name, r.source));
+    }
+    let prs = db::list_all_pull_requests(&state.pool, q.include_closed).await?;
+    let items = build_dashboard_items(&state.pool, prs, &repo_lookup, &rels_by_repo).await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn refresh_pr_comments(
+    State(state): State<Arc<AppState>>,
+    Path(pr_id): Path<String>,
+) -> ApiResult<serde_json::Value> {
+    let pr = db::get_pull_request(&state.pool, &pr_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("PR not found"))?;
+    let repo = db::get_repository(&state.pool, &pr.repo_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Repository not found"))?;
+    let comments = github::refresh_comments_for_pr(&state.pool, &repo, &pr)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(Json(json!({ "comments": comments })))
 }
 
 async fn get_pr_detail(
@@ -465,7 +528,6 @@ async fn select_provider(
     let all = db::list_providers(pool).await?;
     all.into_iter()
         .find(|p| p.is_default && p.enabled)
-        .or_else(|| None)
         .ok_or_else(|| ApiError::bad_request("No enabled default AI provider configured."))
 }
 
@@ -1329,9 +1391,24 @@ async fn post_draft(
 
     let now = chrono::Utc::now().to_rfc3339();
     draft.posted_at = Some(now.clone());
-    draft.github_comment_url = Some(comment_url);
-    draft.updated_at = now;
+    draft.github_comment_url = Some(comment_url.clone());
+    draft.updated_at = now.clone();
     db::upsert_reply_draft(&state.pool, &draft).await?;
+
+    // Append newly posted maintainer comment to the local PR conversation timeline
+    let mut updated_comments = pr.comments.clone();
+    updated_comments.push(PrComment {
+        id: format!("posted-{}", draft.id),
+        author: "maintainer".into(),
+        author_association: "OWNER".into(),
+        body: draft.body_markdown.clone(),
+        created_at: now,
+        html_url: comment_url,
+        is_review_comment: false,
+        path: None,
+    });
+    db::update_pr_comments(&state.pool, &pr.id, &updated_comments).await?;
+
     Ok(Json(draft))
 }
 
@@ -1638,6 +1715,7 @@ mod tests {
 
         // 8. Export deterministic .aprocolypse/rules.lock.json
         let res_lock = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/api/repos/demo-bioflow-kmerkit/rules/lockfile")
@@ -1651,6 +1729,40 @@ mod tests {
             serde_json::from_slice(&to_bytes(res_lock.into_body(), 1_000_000).await.unwrap())
                 .unwrap();
         assert!(lock_body["lockfile"]["packs"].as_array().unwrap().len() >= 2);
+
+        // 9. Multi-repo unified inbox & PR conversation comments
+        let res_all = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/prs/all")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_all.status(), StatusCode::OK);
+        let all_body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res_all.into_body(), 2_000_000).await.unwrap())
+                .unwrap();
+        assert_eq!(all_body["items"].as_array().unwrap().len(), 14);
+        assert_eq!(all_body["items"][0]["repo_full_name"], "bioflow-rs/kmerkit");
+
+        let res_comments = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/prs/demo-pr-211/refresh-comments")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_comments.status(), StatusCode::OK);
+        let c_body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res_comments.into_body(), 1_000_000).await.unwrap())
+                .unwrap();
+        assert_eq!(c_body["comments"].as_array().unwrap().len(), 2);
 
         let _ = std::fs::remove_file(tmp);
     }

@@ -341,9 +341,9 @@ pub fn heuristic_triage(ctx: &TriageContext) -> TriageJsonOutput {
             "Substantial feature addition (+{}/-{} across {} file(s)). Needs architectural alignment, peak-memory/benchmark gating, and domain maintainer sign-off.",
             pr.additions, pr.deletions, pr.changed_files_count
         ),
-        TriageCategory::LikelyGoodNeedsValidation => format!(
-            "Promising contribution targeting a real issue, but still needs explicit validation tests or benchmark verification before merging.",
-        ),
+        TriageCategory::LikelyGoodNeedsValidation => {
+            "Promising contribution targeting a real issue, but still needs explicit validation tests or benchmark verification before merging.".to_string()
+        }
     };
 
     TriageJsonOutput {

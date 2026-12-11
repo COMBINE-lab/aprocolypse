@@ -5,8 +5,8 @@ use crate::collisions;
 use crate::db;
 use crate::github;
 use crate::models::{
-    AuthorProvenance, PrFileDiff, ProviderConfig, PullRequest, Repository, ValidationGate,
-    ValidationMetrics, ValidationProfile,
+    AuthorProvenance, PrComment, PrFileDiff, ProviderConfig, PullRequest, Repository,
+    ValidationGate, ValidationMetrics, ValidationProfile,
 };
 use crate::providers::{self, TriageContext};
 use crate::rule_packs;
@@ -248,6 +248,8 @@ Thank you for helping improve `kmerkit` (fast Rust + Python sequence indexing, i
     for pr in &mut demo_prs {
         pr.static_flags = scanner::scan_pr(pr);
         pr.author_provenance = build_demo_provenance(pr);
+        pr.comments = build_demo_comments(pr, &now);
+        pr.comments_count = pr.comments.len() as i64;
         db::upsert_pull_request(pool, pr).await?;
     }
 
@@ -503,6 +505,98 @@ fn build_demo_provenance(pr: &PullRequest) -> AuthorProvenance {
     })
 }
 
+fn build_demo_comments(pr: &PullRequest, now: &str) -> Vec<PrComment> {
+    match pr.number {
+        203 => vec![
+            PrComment {
+                id: "c-203-1".into(),
+                author: "rob-p".into(),
+                author_association: "OWNER".into(),
+                body: "Thanks for keeping this minimal! Can you double-check whether `exon_start == 0` malformed GTF lines saturate cleanly without underflow?".into(),
+                created_at: now.into(),
+                html_url: format!("{}#issuecomment-1", pr.html_url),
+                is_review_comment: true,
+                path: Some("src/annot/gtf_to_bed.rs".into()),
+            },
+            PrComment {
+                id: "c-203-2".into(),
+                author: "dr_sara_k".into(),
+                author_association: "CONTRIBUTOR".into(),
+                body: "Good catch — switched to `exon_start.saturating_sub(1)` and added a 1-bp exon test at `chr1:1-1` for both `+` and `-` strands.".into(),
+                created_at: now.into(),
+                html_url: format!("{}#issuecomment-2", pr.html_url),
+                is_review_comment: false,
+                path: None,
+            },
+        ],
+        204 => vec![PrComment {
+            id: "c-204-1".into(),
+            author: "j_chen_compbio".into(),
+            author_association: "CONTRIBUTOR".into(),
+            body: "Happy to run the GRCh38 chr22 cohort benchmark if you point me at the exact Zenodo archive and expected Spearman cutoff.".into(),
+            created_at: now.into(),
+            html_url: format!("{}#issuecomment-3", pr.html_url),
+            is_review_comment: false,
+            path: None,
+        }],
+        208 => vec![
+            PrComment {
+                id: "c-208-1".into(),
+                author: "core-align".into(),
+                author_association: "MEMBER".into(),
+                body: "DP anchor chaining looks clean overall. Before merging we should run the HG002 R10.4.1 chr20 workflow (`validate-ont-hg002.yml`) and check peak RSS on 100kb reads.".into(),
+                created_at: now.into(),
+                html_url: format!("{}#issuecomment-4", pr.html_url),
+                is_review_comment: false,
+                path: None,
+            },
+            PrComment {
+                id: "c-208-2".into(),
+                author: "k_patel_genomics".into(),
+                author_association: "CONTRIBUTOR".into(),
+                body: "Sounds good — I added a `nextflow` test profile under `benchmarks/ont_rss.nf` and wired the inputs to match the GIAB chr20 Zenodo bundle.".into(),
+                created_at: now.into(),
+                html_url: format!("{}#issuecomment-5", pr.html_url),
+                is_review_comment: false,
+                path: None,
+            },
+        ],
+        211 => vec![
+            PrComment {
+                id: "c-211-1".into(),
+                author: "rob-p".into(),
+                author_association: "OWNER".into(),
+                body: "Left 3 validation gates on the earlier commit: truncated BGZF handling, 1-vs-8 thread deterministic record order, and peak RSS on a 20 GB sorted BAM.".into(),
+                created_at: now.into(),
+                html_url: format!("{}#issuecomment-6", pr.html_url),
+                is_review_comment: false,
+                path: None,
+            },
+            PrComment {
+                id: "c-211-2".into(),
+                author: "t_okafor_lab".into(),
+                author_association: "CONTRIBUTOR".into(),
+                body: "Pushed commit `9e2c11a` with unit tests for truncated BGZF and 8-thread deterministic ordering. Running the 20 GB NA12878 peak-RSS benchmark on our cluster now and will post the numbers shortly.".into(),
+                created_at: now.into(),
+                html_url: format!("{}#issuecomment-7", pr.html_url),
+                is_review_comment: false,
+                path: None,
+            },
+        ],
+        212 => vec![PrComment {
+            id: "c-212-1".into(),
+            author: "biostat_lucia".into(),
+            author_association: "FIRST_TIME_CONTRIBUTOR".into(),
+            body: "Hi! First PR here — we hit this tie-breaking edge case in our single-cell DE pipeline when comparing `kmerkit` q-values against R's `p.adjust(method='BH')`. Let me know if you want a larger golden fixture added.".into(),
+            created_at: now.into(),
+            html_url: format!("{}#issuecomment-8", pr.html_url),
+            is_review_comment: false,
+            path: None,
+        }],
+        _ => vec![],
+    }
+}
+
 fn build_demo_prs(now: &str) -> Vec<PullRequest> {
     vec![
         // 1. FAST-TRACK SAFE: Clean citation & CLI help typo fix
@@ -546,6 +640,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/201".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,
@@ -594,6 +689,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 1,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/202".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,
@@ -642,6 +738,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 2,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/203".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,
@@ -697,6 +794,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/209".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,
@@ -736,6 +834,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/210".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,
@@ -791,6 +890,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 1,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/204".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,
@@ -839,6 +939,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/205".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,
@@ -887,6 +988,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/206".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,
@@ -949,6 +1051,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/207".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,
@@ -1004,6 +1107,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 4,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/208".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,
@@ -1052,6 +1156,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 5,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/211".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,
@@ -1100,6 +1205,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 1,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/212".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,
@@ -1148,6 +1254,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/213".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,
@@ -1187,6 +1294,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/214".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,
@@ -1226,6 +1334,7 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/215".into(),
             author_provenance: AuthorProvenance::default(),
+            comments: vec![],
             static_flags: vec![],
             github_check_status: None,
             github_check_url: None,

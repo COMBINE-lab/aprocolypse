@@ -22,6 +22,17 @@ export interface PrFileDiff {
   patch: string;
 }
 
+export interface PrComment {
+  id: string;
+  author: string;
+  author_association: string;
+  body: string;
+  created_at: string;
+  html_url: string;
+  is_review_comment: boolean;
+  path: string | null;
+}
+
 export interface StaticFlag {
   code: string;
   title: string;
@@ -77,6 +88,7 @@ export interface PullRequest {
   labels: string[];
   commits_count: number;
   comments_count: number;
+  comments?: PrComment[];
   html_url: string;
   static_flags: StaticFlag[];
   github_check_status?: string | null;
@@ -253,6 +265,8 @@ export interface MergePreflight {
 
 export interface PrDashboardItem {
   pr: PullRequest;
+  repo_full_name?: string;
+  repo_source?: string;
   latest_triage: TriageRun | null;
   needs_retriage: boolean;
   collision_count: number;

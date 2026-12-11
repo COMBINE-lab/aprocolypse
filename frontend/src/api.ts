@@ -2,6 +2,7 @@ import type {
   CliDetectionStatus,
   CollisionCluster,
   GithubAuthStatus,
+  PrComment,
   PrDashboardItem,
   PrDetailResponse,
   PrRelationship,
@@ -54,12 +55,18 @@ export const api = {
   resetDemo: () => request<{ status: string }>('/api/repos/demo/reset', { method: 'POST' }),
 
   // PRs
+  listAllPrs: (includeClosed = false) =>
+    request<{ items: PrDashboardItem[] }>(`/api/prs/all?include_closed=${includeClosed}`),
   listPrs: (repoId: string, includeClosed = false) =>
     request<{ items: PrDashboardItem[] }>(
       `/api/repos/${encodeURIComponent(repoId)}/prs?include_closed=${includeClosed}`
     ),
   getPrDetail: (prId: string) =>
     request<PrDetailResponse>(`/api/prs/${encodeURIComponent(prId)}`),
+  refreshPrComments: (prId: string) =>
+    request<{ comments: PrComment[] }>(`/api/prs/${encodeURIComponent(prId)}/refresh-comments`, {
+      method: 'POST',
+    }),
   triagePr: (prId: string, providerId?: string) =>
     request<TriageRun>(`/api/prs/${encodeURIComponent(prId)}/triage`, {
       method: 'POST',
