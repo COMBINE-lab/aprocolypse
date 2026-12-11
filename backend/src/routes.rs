@@ -1565,7 +1565,7 @@ mod tests {
         demo_seed::seed_defaults_if_empty(&pool).await.unwrap();
         let (tx, _) = broadcast::channel(16);
         let app = api_router(Arc::new(AppState {
-            pool,
+            pool: pool.clone(),
             progress_tx: tx,
         }));
 
@@ -1749,6 +1749,7 @@ mod tests {
         assert_eq!(all_body["items"][0]["repo_full_name"], "bioflow-rs/kmerkit");
 
         let res_comments = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -1763,6 +1764,48 @@ mod tests {
             serde_json::from_slice(&to_bytes(res_comments.into_body(), 1_000_000).await.unwrap())
                 .unwrap();
         assert_eq!(c_body["comments"].as_array().unwrap().len(), 2);
+
+        // 10. Newly upserted repository appears immediately in /api/repos (including case-normalized re-upsert)
+        let now = chrono::Utc::now().to_rfc3339();
+        let new_repo = crate::models::Repository {
+            id: "gh-test-salmon".into(),
+            owner: "combine-lab".into(),
+            name: "salmon".into(),
+            full_name: "combine-lab/salmon".into(),
+            description: "Fast transcript quantification".into(),
+            source: "github".into(),
+            default_branch: "develop".into(),
+            local_path: None,
+            contributing_md: String::new(),
+            rules_config_yaml: rule_packs::default_bioinformatics_repo_rules_yaml(),
+            rules_lock_json: String::new(),
+            synced_at: Some(now.clone()),
+            created_at: now.clone(),
+        };
+        db::upsert_repository(&pool, &new_repo).await.unwrap();
+        let updated_repo = crate::models::Repository {
+            owner: "COMBINE-lab".into(),
+            full_name: "COMBINE-lab/salmon".into(),
+            ..new_repo
+        };
+        db::upsert_repository(&pool, &updated_repo).await.unwrap();
+
+        let res_repos = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/repos")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_repos.status(), StatusCode::OK);
+        let repos_body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res_repos.into_body(), 1_000_000).await.unwrap())
+                .unwrap();
+        let repo_arr = repos_body["repositories"].as_array().unwrap();
+        assert_eq!(repo_arr.len(), 2);
+        assert!(repo_arr.iter().any(|r| r["id"] == "gh-test-salmon" && r["full_name"] == "COMBINE-lab/salmon"));
 
         let _ = std::fs::remove_file(tmp);
     }

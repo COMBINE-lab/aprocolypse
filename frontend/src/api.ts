@@ -20,6 +20,7 @@ import type {
 
 async function request<T>(url: string, opts?: RequestInit): Promise<T> {
   const res = await fetch(url, {
+    cache: 'no-store',
     headers: { 'Content-Type': 'application/json', ...(opts?.headers || {}) },
     ...opts,
   });

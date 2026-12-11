@@ -18,14 +18,23 @@ import type { CliDetectionStatus, GithubAuthStatus, ProviderConfig, Repository }
 export function ProvidersSettings({
   activeRepo,
   providers,
+  syncingRepo,
+  onSyncRepo,
   onProvidersChanged,
   onRepoSynced,
   onNotify,
 }: {
   activeRepo: Repository | null;
   providers: ProviderConfig[];
-  onProvidersChanged: () => void;
-  onRepoSynced: (repoId: string) => void;
+  syncingRepo: string | null;
+  onSyncRepo: (
+    owner: string,
+    name: string,
+    maxPrs: number,
+    localPath?: string
+  ) => Promise<boolean>;
+  onProvidersChanged: (preferProviderId?: string) => void;
+  onRepoSynced: (repoId: string) => void | Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
   const [clis, setClis] = useState<CliDetectionStatus[]>([]);
@@ -39,7 +48,7 @@ export function ProvidersSettings({
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }>>(
     {}
   );
-  const [syncing, setSyncing] = useState(false);
+  const syncing = syncingRepo !== null;
 
   useEffect(() => {
     setRepoLocalPath(activeRepo?.local_path || '');
@@ -77,7 +86,7 @@ export function ProvidersSettings({
   async function handleUpdateProvider(p: ProviderConfig, patch: Partial<ProviderConfig>) {
     try {
       await api.upsertProvider({ ...p, ...patch });
-      onProvidersChanged();
+      onProvidersChanged(patch.is_default ? p.id : undefined);
       onNotify(`Updated provider "${p.name}".`);
     } catch (e: unknown) {
       onNotify(e instanceof Error ? e.message : 'Failed to update provider', true);
@@ -102,17 +111,10 @@ export function ProvidersSettings({
       onNotify('Enter repository as `owner/name` (e.g. `COMBINE-lab/salmon`).', true);
       return;
     }
-    setSyncing(true);
-    try {
-      const res = await api.syncRepo(owner, name, maxPrs, syncLocalPath.trim() || undefined);
-      onNotify(`Synced ${res.synced_prs} open PR(s) from ${res.repository.full_name}.`);
+    const ok = await onSyncRepo(owner, name, maxPrs, syncLocalPath.trim() || undefined);
+    if (ok) {
       setRepoInput('');
       setSyncLocalPath('');
-      onRepoSynced(res.repository.id);
-    } catch (e: unknown) {
-      onNotify(e instanceof Error ? e.message : 'GitHub sync failed', true);
-    } finally {
-      setSyncing(false);
     }
   }
 
@@ -205,12 +207,31 @@ export function ProvidersSettings({
               <GitBranch className="w-4 h-4 text-emerald-400" />
               Connect & Sync a Live GitHub Repo
             </h3>
-            <button
-              onClick={handleResetDemo}
-              className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-cyan-300 cursor-pointer"
-            >
-              <RotateCcw className="w-3 h-3" /> Reset Demo Sandbox
-            </button>
+            <div className="flex items-center gap-3">
+              {activeRepo?.source === 'github' && (
+                <button
+                  disabled={syncing}
+                  onClick={() =>
+                    onSyncRepo(
+                      activeRepo.owner,
+                      activeRepo.name,
+                      maxPrs,
+                      activeRepo.local_path || undefined
+                    )
+                  }
+                  className="inline-flex items-center gap-1 text-xs text-emerald-300 hover:text-emerald-200 disabled:opacity-40 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${syncing ? 'animate-spin' : ''}`} /> Re-sync{' '}
+                  {activeRepo.full_name}
+                </button>
+              )}
+              <button
+                onClick={handleResetDemo}
+                className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-cyan-300 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" /> Reset Demo Sandbox
+              </button>
+            </div>
           </div>
           <p className="text-xs text-slate-400">
             Pulls open PRs, diffs, CI statuses, `CONTRIBUTING.md`, and `.aprocalypse/rules.yaml`

@@ -7,6 +7,7 @@ import {
   Inbox,
   Keyboard,
   Layers,
+  RefreshCw,
   Settings,
   ShieldAlert,
   Sparkles,
@@ -52,6 +53,9 @@ export default function App() {
   const [profiles, setProfiles] = useState<ValidationProfile[]>([]);
   const [conflictCount, setConflictCount] = useState(0);
   const [isBatchRunning, setIsBatchRunning] = useState(false);
+  const [syncingRepo, setSyncingRepo] = useState<string | null>(null);
+  const [refreshingRepos, setRefreshingRepos] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const [sseStatus, setSseStatus] = useState<TriageProgressEvent | null>(null);
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -65,7 +69,17 @@ export default function App() {
     }, 4500);
   }, []);
 
-  async function bootstrap(preferRepoId?: string) {
+  const refreshReposOnly = useCallback(async () => {
+    try {
+      const repoRes = await api.listRepos();
+      setRepos(repoRes.repositories);
+      return repoRes.repositories;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  async function bootstrap(preferRepoId?: string, preferProviderId?: string) {
     try {
       const [repoRes, provRes, profRes] = await Promise.all([
         api.listRepos(),
@@ -76,11 +90,18 @@ export default function App() {
       setProviders(provRes.providers);
       setProfiles(profRes.profiles);
 
+      const enabledProvs = provRes.providers.filter((p) => p.enabled);
       const defaultProv =
-        provRes.providers.find((p) => p.is_default && p.enabled) || provRes.providers[0];
-      if (defaultProv && !activeProviderId) {
-        setActiveProviderId(defaultProv.id);
-      }
+        enabledProvs.find((p) => p.is_default) || enabledProvs[0] || provRes.providers[0];
+      setActiveProviderId((prev) => {
+        if (preferProviderId && enabledProvs.some((p) => p.id === preferProviderId)) {
+          return preferProviderId;
+        }
+        if (prev && enabledProvs.some((p) => p.id === prev)) {
+          return prev;
+        }
+        return defaultProv?.id || '';
+      });
 
       const nextRepo =
         preferRepoId ||
@@ -90,8 +111,10 @@ export default function App() {
       if (nextRepo) {
         setActiveRepoId(nextRepo);
       }
+      return repoRes.repositories;
     } catch (e: unknown) {
       notify(e instanceof Error ? e.message : 'Failed to connect to aPRocalypse backend', true);
+      return null;
     }
   }
 
@@ -101,12 +124,11 @@ export default function App() {
       if (repoId === ALL_REPOS_ID) {
         const prRes = await api.listAllPrs(closed);
         setPrs(prRes.items);
-        if (
-          prRes.items.length > 0 &&
-          (!selectedPrId || !prRes.items.some((i) => i.pr.id === selectedPrId))
-        ) {
-          setSelectedPrId(prRes.items[0].pr.id);
-        }
+        setSelectedPrId((prev) => {
+          if (prRes.items.length === 0) return null;
+          if (prev && prRes.items.some((i) => i.pr.id === prev)) return prev;
+          return prRes.items[0].pr.id;
+        });
         return;
       }
       const [prRes, rulesRes] = await Promise.all([
@@ -115,20 +137,82 @@ export default function App() {
       ]);
       setPrs(prRes.items);
       setConflictCount(rulesRes.resolved.conflicts.length);
-      if (
-        prRes.items.length > 0 &&
-        (!selectedPrId || !prRes.items.some((i) => i.pr.id === selectedPrId))
-      ) {
-        setSelectedPrId(prRes.items[0].pr.id);
-      }
+      setSelectedPrId((prev) => {
+        if (prRes.items.length === 0) return null;
+        if (prev && prRes.items.some((i) => i.pr.id === prev)) return prev;
+        return prRes.items[0].pr.id;
+      });
     } catch (e: unknown) {
       notify(e instanceof Error ? e.message : 'Failed to load repository PRs', true);
+    }
+  }
+
+  async function handleSyncRepo(
+    owner: string,
+    name: string,
+    maxPrs: number,
+    localPath?: string
+  ): Promise<boolean> {
+    setSyncingRepo(`${owner}/${name}`);
+    try {
+      const res = await api.syncRepo(owner, name, maxPrs, localPath);
+      // Upsert into `repos` synchronously in the same render batch as `setActiveRepoId`
+      // so the repo <select> immediately contains and displays the newly synced repository.
+      setRepos((prev) => {
+        const idx = prev.findIndex((r) => r.id === res.repository.id);
+        if (idx >= 0) {
+          const copy = [...prev];
+          copy[idx] = res.repository;
+          return copy;
+        }
+        return [...prev, res.repository];
+      });
+      setSelectedPrId(null);
+      setSelectedIds(new Set());
+      setActiveRepoId(res.repository.id);
+      setView('queue');
+      notify(`Synced ${res.synced_prs} open PR(s) from ${res.repository.full_name}.`);
+      await Promise.all([
+        bootstrap(res.repository.id),
+        loadPrsAndRules(res.repository.id, includeClosed),
+      ]);
+      setRefreshNonce((n) => n + 1);
+      return true;
+    } catch (e: unknown) {
+      notify(e instanceof Error ? e.message : 'GitHub sync failed', true);
+      // If the repo row was saved before a mid-sync failure, ensure the selector still shows it.
+      await refreshReposOnly();
+      return false;
+    } finally {
+      setSyncingRepo(null);
+    }
+  }
+
+  async function handleManualRefresh() {
+    setRefreshingRepos(true);
+    try {
+      await bootstrap(activeRepoId || undefined);
+      if (activeRepoId) {
+        await loadPrsAndRules(activeRepoId, includeClosed);
+      }
+      setRefreshNonce((n) => n + 1);
+    } finally {
+      setRefreshingRepos(false);
     }
   }
 
   useEffect(() => {
     bootstrap();
   }, []);
+
+  // Re-sync repo list on window focus so repos synced via CLI or another tab appear immediately
+  useEffect(() => {
+    const onFocus = () => {
+      void refreshReposOnly();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refreshReposOnly]);
 
   useEffect(() => {
     if (activeRepoId) {
@@ -310,6 +394,7 @@ export default function App() {
       }
 
       await loadPrsAndRules(activeRepoId);
+      setRefreshNonce((n) => n + 1);
       setSelectedIds(new Set());
       notify(
         `Batch triage complete: ${completed}/${requested} PRs triaged${
@@ -345,23 +430,33 @@ export default function App() {
           </div>
 
           {/* Repo Switcher (includes All Repositories unified inbox) */}
-          <select
-            value={activeRepoId}
-            onChange={(e) => {
-              setActiveRepoId(e.target.value);
-              setSelectedPrId(null);
-            }}
-            className="text-xs font-mono px-2.5 py-1.5 rounded-md bg-[#111927] border border-slate-700/80 text-slate-100 max-w-[225px] shrink-0"
-          >
-            <option value={ALL_REPOS_ID}>
-              All Repositories ({repos.length}) [Inbox]
-            </option>
-            {repos.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.full_name} {r.source === 'demo' ? '[Demo Bio]' : '[GitHub]'}
+          <div className="flex items-center gap-1 shrink-0">
+            <select
+              value={activeRepoId}
+              onChange={(e) => {
+                setActiveRepoId(e.target.value);
+                setSelectedPrId(null);
+              }}
+              className="text-xs font-mono px-2.5 py-1.5 rounded-md bg-[#111927] border border-slate-700/80 text-slate-100 max-w-[225px] shrink-0"
+            >
+              <option value={ALL_REPOS_ID}>
+                All Repositories ({repos.length}) [Inbox]
               </option>
-            ))}
-          </select>
+              {repos.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.full_name} {r.source === 'demo' ? '[Demo Bio]' : '[GitHub]'}
+                </option>
+              ))}
+            </select>
+            <button
+              onClick={handleManualRefresh}
+              disabled={refreshingRepos}
+              title="Refresh repositories & PR queue"
+              className="p-1.5 rounded-md bg-[#111927] border border-slate-700/80 text-slate-400 hover:text-cyan-300 hover:border-cyan-500/40 disabled:opacity-50 transition cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshingRepos ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
 
           {/* Navigation Tabs */}
           <nav className="flex items-center gap-1 shrink-0">
@@ -492,6 +587,7 @@ export default function App() {
               {selectedPrId ? (
                 <PrInspector
                   prId={selectedPrId}
+                  refreshNonce={refreshNonce}
                   activeProvider={activeProvider}
                   profiles={profiles}
                   repoSource={
@@ -522,6 +618,10 @@ export default function App() {
               onInspectPr={(prId) => {
                 setSelectedPrId(prId);
                 setView('queue');
+              }}
+              onRecomputed={() => {
+                void loadPrsAndRules(activeRepoId);
+                setRefreshNonce((n) => n + 1);
               }}
               onNotify={notify}
             />
@@ -554,11 +654,17 @@ export default function App() {
             <ProvidersSettings
               activeRepo={activeRepo}
               providers={providers}
-              onProvidersChanged={() => bootstrap(activeRepoId)}
-              onRepoSynced={(repoId) => {
-                bootstrap(repoId);
+              syncingRepo={syncingRepo}
+              onSyncRepo={handleSyncRepo}
+              onProvidersChanged={(preferProviderId) => bootstrap(activeRepoId, preferProviderId)}
+              onRepoSynced={async (repoId) => {
+                setSelectedPrId(null);
+                setSelectedIds(new Set());
+                await bootstrap(repoId);
                 setActiveRepoId(repoId);
                 setView('queue');
+                await loadPrsAndRules(repoId, includeClosed);
+                setRefreshNonce((n) => n + 1);
               }}
               onNotify={notify}
             />
@@ -611,6 +717,21 @@ export default function App() {
                   </kbd>
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Live Syncing Progress Toast */}
+      {syncingRepo && !sseStatus && (
+        <div className="fixed bottom-4 left-4 z-50 px-3.5 py-2.5 rounded-lg bg-[#111927] border border-emerald-500/40 shadow-xl text-xs flex items-center gap-2.5 max-w-md">
+          <RefreshCw className="w-4 h-4 text-emerald-400 animate-spin shrink-0" />
+          <div className="min-w-0">
+            <div className="font-mono text-emerald-200 font-semibold">
+              Syncing {syncingRepo}...
+            </div>
+            <div className="text-slate-300 truncate">
+              Fetching open PRs, diffs, CI checks, and comments from GitHub
             </div>
           </div>
         </div>

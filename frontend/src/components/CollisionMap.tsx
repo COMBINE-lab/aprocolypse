@@ -7,10 +7,12 @@ import { CategoryBadge, CiBadge, RiskBar } from './Badges';
 export function CollisionMap({
   repoId,
   onInspectPr,
+  onRecomputed,
   onNotify,
 }: {
   repoId: string;
   onInspectPr: (prId: string) => void;
+  onRecomputed?: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
   const [relationships, setRelationships] = useState<PrRelationship[]>([]);
@@ -30,8 +32,13 @@ export function CollisionMap({
       setClusters(res.clusters);
       setPrs(res.prs);
       setTriages(res.triages);
-      if (res.clusters.length > 0 && !selectedClusterId) {
-        setSelectedClusterId(res.clusters[0].id);
+      setSelectedClusterId((prev) => {
+        if (res.clusters.length === 0) return null;
+        if (prev && res.clusters.some((c) => c.id === prev)) return prev;
+        return res.clusters[0].id;
+      });
+      if (recompute) {
+        onRecomputed?.();
       }
     } catch (e: unknown) {
       onNotify(e instanceof Error ? e.message : 'Failed to load collision map', true);

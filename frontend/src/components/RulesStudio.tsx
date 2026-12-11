@@ -101,10 +101,10 @@ export function RulesStudio({
     setBusy('remote');
     try {
       const res = await api.syncRemoteRulePacks(repoId, remotePackRef.trim());
+      await load();
       if (res.errors.length > 0) {
         onNotify(res.errors.join('; '), true);
       } else {
-        await load();
         onNotify(
           `Fetched & pinned remote pack "${remotePackRef.trim()}" into rules.lock.json.`
         );

@@ -120,7 +120,10 @@ pub async fn upsert_repository(pool: &SqlitePool, repo: &Repository) -> Result<(
             id, owner, name, full_name, description, source, default_branch, local_path,
             contributing_md, rules_config_yaml, rules_lock_json, synced_at, created_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(full_name) DO UPDATE SET
+         ON CONFLICT(id) DO UPDATE SET
+            owner = excluded.owner,
+            name = excluded.name,
+            full_name = excluded.full_name,
             description = excluded.description,
             default_branch = excluded.default_branch,
             local_path = COALESCE(excluded.local_path, repositories.local_path),
@@ -284,11 +287,14 @@ pub async fn upsert_pull_request(pool: &SqlitePool, pr: &PullRequest) -> Result<
          ON CONFLICT(repo_id, number) DO UPDATE SET
             title = excluded.title,
             body = excluded.body,
+            author_association = excluded.author_association,
+            author_merged_prs = excluded.author_merged_prs,
             author_provenance_json = excluded.author_provenance_json,
             state = excluded.state,
             is_draft = excluded.is_draft,
             head_sha = excluded.head_sha,
             head_ref = excluded.head_ref,
+            base_branch = excluded.base_branch,
             ci_status = excluded.ci_status,
             additions = excluded.additions,
             deletions = excluded.deletions,

@@ -51,6 +51,7 @@ export interface InspectorCommandSignal {
 
 export function PrInspector({
   prId,
+  refreshNonce = 0,
   activeProvider,
   profiles,
   repoSource,
@@ -61,6 +62,7 @@ export function PrInspector({
   onNotify,
 }: {
   prId: string;
+  refreshNonce?: number;
   activeProvider: ProviderConfig | null;
   profiles: ValidationProfile[];
   repoSource: 'github' | 'demo';
@@ -120,8 +122,11 @@ export function PrInspector({
   useEffect(() => {
     setGatesMarkdown(null);
     setShowPreflight(false);
-    loadDetail();
   }, [prId]);
+
+  useEffect(() => {
+    loadDetail();
+  }, [prId, refreshNonce]);
 
   useEffect(() => {
     if (!commandSignal) return;
@@ -368,6 +373,7 @@ export function PrInspector({
       const posted = await api.postDraft(activeDraft.id);
       setActiveDraft(posted);
       await loadDetail();
+      onMutated();
       onNotify(
         repoSource === 'demo'
           ? `Simulated posting reply to demo PR #${pr.number}.`

@@ -202,37 +202,36 @@ async fn fetch_author_provenance(
         ..Default::default()
     };
 
-    // Best-effort lightweight lookup of repo merged PR count + 7d cross-repo PR velocity
+    // Best-effort lightweight lookup of repo merged PR count + 7d cross-repo PR velocity (in parallel)
     let merged_q = format!(
         "https://api.github.com/search/issues?q=repo:{owner}/{repo_name}+is:pr+is:merged+author:{login}&per_page=1"
     );
-    let mut m_req = client
-        .get(&merged_q)
-        .header("Accept", "application/vnd.github+json");
-    if let Some(t) = token {
-        m_req = m_req.bearer_auth(t);
-    }
-    if let Ok(resp) = m_req.send().await
-        && resp.status().is_success()
-        && let Ok(v) = resp.json::<Value>().await
-        && let Some(cnt) = v["total_count"].as_i64()
-    {
-        prov.repo_merged_prs = cnt;
-    }
-
     let week_ago = (chrono::Utc::now() - chrono::Duration::days(7))
         .format("%Y-%m-%d")
         .to_string();
     let recent_q = format!(
         "https://api.github.com/search/issues?q=is:pr+author:{login}+created:>={week_ago}&per_page=1"
     );
+
+    let mut m_req = client
+        .get(&merged_q)
+        .header("Accept", "application/vnd.github+json");
     let mut r_req = client
         .get(&recent_q)
         .header("Accept", "application/vnd.github+json");
     if let Some(t) = token {
+        m_req = m_req.bearer_auth(t);
         r_req = r_req.bearer_auth(t);
     }
-    if let Ok(resp) = r_req.send().await
+    let (m_res, r_res) = tokio::join!(m_req.send(), r_req.send());
+    if let Ok(resp) = m_res
+        && resp.status().is_success()
+        && let Ok(v) = resp.json::<Value>().await
+        && let Some(cnt) = v["total_count"].as_i64()
+    {
+        prov.repo_merged_prs = cnt;
+    }
+    if let Ok(resp) = r_res
         && resp.status().is_success()
         && let Ok(v) = resp.json::<Value>().await
         && let Some(cnt) = v["total_count"].as_i64()
@@ -388,17 +387,25 @@ pub async fn fetch_pr_comments(
 ) -> Vec<PrComment> {
     let mut all: Vec<PrComment> = Vec::new();
 
-    // 1. Issue-level PR discussion comments
+    // 1 & 2. Fetch issue-level PR discussion comments and inline review comments concurrently
     let issue_url = format!(
         "https://api.github.com/repos/{owner}/{name}/issues/{number}/comments?per_page=30"
+    );
+    let rev_url = format!(
+        "https://api.github.com/repos/{owner}/{name}/pulls/{number}/comments?per_page=30"
     );
     let mut req = client
         .get(&issue_url)
         .header("Accept", "application/vnd.github+json");
+    let mut r_req = client
+        .get(&rev_url)
+        .header("Accept", "application/vnd.github+json");
     if let Some(t) = token {
         req = req.bearer_auth(t);
+        r_req = r_req.bearer_auth(t);
     }
-    if let Ok(resp) = req.send().await
+    let (issue_resp, rev_resp) = tokio::join!(req.send(), r_req.send());
+    if let Ok(resp) = issue_resp
         && resp.status().is_success()
         && let Ok(items) = resp.json::<Vec<Value>>().await
     {
@@ -415,18 +422,7 @@ pub async fn fetch_pr_comments(
             });
         }
     }
-
-    // 2. Inline code review comments
-    let rev_url = format!(
-        "https://api.github.com/repos/{owner}/{name}/pulls/{number}/comments?per_page=30"
-    );
-    let mut r_req = client
-        .get(&rev_url)
-        .header("Accept", "application/vnd.github+json");
-    if let Some(t) = token {
-        r_req = r_req.bearer_auth(t);
-    }
-    if let Ok(resp) = r_req.send().await
+    if let Ok(resp) = rev_resp
         && resp.status().is_success()
         && let Ok(items) = resp.json::<Vec<Value>>().await
     {
@@ -488,20 +484,25 @@ pub async fn sync_github_repository(
     }
     let repo_json: Value = resp.json().await?;
 
-    let contributing = fetch_repo_text_file(&client, token.as_deref(), owner, name, "CONTRIBUTING.md")
-        .await
-        .unwrap_or_default();
-    let rules_yaml = fetch_repo_text_file(
-        &client,
-        token.as_deref(),
-        owner,
-        name,
-        ".aprocalypse/rules.yaml",
-    )
-    .await
-    .unwrap_or_else(rule_packs::default_bioinformatics_repo_rules_yaml);
+    let (contributing_opt, rules_opt) = tokio::join!(
+        fetch_repo_text_file(&client, token.as_deref(), owner, name, "CONTRIBUTING.md"),
+        fetch_repo_text_file(
+            &client,
+            token.as_deref(),
+            owner,
+            name,
+            ".aprocalypse/rules.yaml",
+        ),
+    );
+    let contributing = contributing_opt.unwrap_or_default();
+    let rules_yaml = rules_opt.unwrap_or_else(rule_packs::default_bioinformatics_repo_rules_yaml);
 
-    let full_name = format!("{owner}/{name}");
+    let canonical_owner = repo_json["owner"]["login"].as_str().unwrap_or(owner);
+    let canonical_name = repo_json["name"].as_str().unwrap_or(name);
+    let full_name = repo_json["full_name"]
+        .as_str()
+        .map(String::from)
+        .unwrap_or_else(|| format!("{canonical_owner}/{canonical_name}"));
     let now = chrono::Utc::now().to_rfc3339();
 
     let existing = db::list_repositories(pool)
@@ -514,8 +515,8 @@ pub async fn sync_github_repository(
             .as_ref()
             .map(|r| r.id.clone())
             .unwrap_or_else(|| format!("gh-{}", uuid::Uuid::new_v4())),
-        owner: owner.into(),
-        name: name.into(),
+        owner: canonical_owner.into(),
+        name: canonical_name.into(),
         full_name: full_name.clone(),
         description: repo_json["description"]
             .as_str()
@@ -552,43 +553,65 @@ pub async fn sync_github_repository(
     if !prs_resp.status().is_success() {
         bail!("Failed to list GitHub PRs: HTTP {}", prs_resp.status());
     }
+    let previously_open = db::list_pull_requests(pool, &repo.id, false).await?;
+    let mut synced_numbers: std::collections::HashSet<i64> = std::collections::HashSet::new();
+
     let pr_items: Vec<Value> = prs_resp.json().await?;
     let mut synced_count = 0usize;
+    let mut provenance_cache: std::collections::HashMap<String, AuthorProvenance> =
+        std::collections::HashMap::new();
 
     for item in pr_items {
         let number = item["number"].as_i64().unwrap_or(0);
         if number == 0 {
             continue;
         }
+        synced_numbers.insert(number);
         let head_sha = item["head"]["sha"].as_str().unwrap_or("").to_string();
+        let title = item["title"].as_str().unwrap_or("").to_string();
+        let body = item["body"].as_str().unwrap_or("").to_string();
+        let linked_issues = extract_linked_issues(&format!("{title}\n{body}"));
+        let author = item["user"]["login"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_string();
+        let assoc = item["author_association"]
+            .as_str()
+            .unwrap_or("NONE")
+            .to_string();
 
-        let files_url = format!(
-            "https://api.github.com/repos/{owner}/{name}/pulls/{number}/files?per_page=50"
-        );
-        let mut f_req = client
-            .get(&files_url)
-            .header("Accept", "application/vnd.github+json");
-        if let Some(ref t) = token {
-            f_req = f_req.bearer_auth(t);
-        }
-        let files: Vec<PrFileDiff> = match f_req.send().await {
-            Ok(r) if r.status().is_success() => r
-                .json::<Vec<Value>>()
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .map(|fv| PrFileDiff {
-                    path: fv["filename"].as_str().unwrap_or("").into(),
-                    status: fv["status"].as_str().unwrap_or("modified").into(),
-                    additions: fv["additions"].as_i64().unwrap_or(0),
-                    deletions: fv["deletions"].as_i64().unwrap_or(0),
-                    patch: fv["patch"].as_str().unwrap_or("").into(),
-                })
-                .collect(),
-            _ => vec![],
+        let files_fut = async {
+            let files_url = format!(
+                "https://api.github.com/repos/{owner}/{name}/pulls/{number}/files?per_page=50"
+            );
+            let mut f_req = client
+                .get(&files_url)
+                .header("Accept", "application/vnd.github+json");
+            if let Some(ref t) = token {
+                f_req = f_req.bearer_auth(t);
+            }
+            match f_req.send().await {
+                Ok(r) if r.status().is_success() => r
+                    .json::<Vec<Value>>()
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|fv| PrFileDiff {
+                        path: fv["filename"].as_str().unwrap_or("").into(),
+                        status: fv["status"].as_str().unwrap_or("modified").into(),
+                        additions: fv["additions"].as_i64().unwrap_or(0),
+                        deletions: fv["deletions"].as_i64().unwrap_or(0),
+                        patch: fv["patch"].as_str().unwrap_or("").into(),
+                    })
+                    .collect::<Vec<PrFileDiff>>(),
+                _ => vec![],
+            }
         };
 
-        let ci_status = if !head_sha.is_empty() {
+        let ci_fut = async {
+            if head_sha.is_empty() {
+                return "unknown".to_string();
+            }
             let checks_url = format!(
                 "https://api.github.com/repos/{owner}/{name}/commits/{head_sha}/check-runs"
             );
@@ -619,15 +642,37 @@ pub async fn sync_github_repository(
                 }
                 _ => "unknown".to_string(),
             }
-        } else {
-            "unknown".to_string()
         };
+
+        let cached_prov = provenance_cache.get(&author).cloned();
+        let prov_fut = async {
+            if let Some(mut base) = cached_prov {
+                base.participated_in_linked_issue = !linked_issues.is_empty();
+                build_provenance_signals(base)
+            } else {
+                fetch_author_provenance(
+                    &client,
+                    token.as_deref(),
+                    owner,
+                    name,
+                    &author,
+                    &assoc,
+                    &linked_issues,
+                )
+                .await
+            }
+        };
+
+        let comments_fut = fetch_pr_comments(&client, token.as_deref(), owner, name, number);
+
+        let (files, ci_status, provenance, comments) =
+            tokio::join!(files_fut, ci_fut, prov_fut, comments_fut);
+        provenance_cache
+            .entry(author.clone())
+            .or_insert_with(|| provenance.clone());
 
         let additions: i64 = files.iter().map(|f| f.additions).sum();
         let deletions: i64 = files.iter().map(|f| f.deletions).sum();
-        let title = item["title"].as_str().unwrap_or("").to_string();
-        let body = item["body"].as_str().unwrap_or("").to_string();
-        let linked_issues = extract_linked_issues(&format!("{title}\n{body}"));
         let labels = item["labels"]
             .as_array()
             .map(|arr| {
@@ -636,27 +681,6 @@ pub async fn sync_github_repository(
                     .collect()
             })
             .unwrap_or_default();
-        let author = item["user"]["login"]
-            .as_str()
-            .unwrap_or("unknown")
-            .to_string();
-        let assoc = item["author_association"]
-            .as_str()
-            .unwrap_or("NONE")
-            .to_string();
-
-        let provenance = fetch_author_provenance(
-            &client,
-            token.as_deref(),
-            owner,
-            name,
-            &author,
-            &assoc,
-            &linked_issues,
-        )
-        .await;
-
-        let comments = fetch_pr_comments(&client, token.as_deref(), owner, name, number).await;
 
         let mut pr = PullRequest {
             id: format!("{}-pr-{}", repo.id, number),
@@ -694,6 +718,37 @@ pub async fn sync_github_repository(
         pr.static_flags = scanner::scan_pr(&pr);
         db::upsert_pull_request(pool, &pr).await?;
         synced_count += 1;
+    }
+
+    // Reconcile previously-cached open PRs that were not returned in the current open PR list
+    // so PRs merged or closed on GitHub disappear from the open triage queue and collision map.
+    for old_pr in previously_open {
+        if synced_numbers.contains(&old_pr.number) {
+            continue;
+        }
+        let pr_url = format!(
+            "https://api.github.com/repos/{canonical_owner}/{canonical_name}/pulls/{}",
+            old_pr.number
+        );
+        let mut p_req = client
+            .get(&pr_url)
+            .header("Accept", "application/vnd.github+json");
+        if let Some(ref t) = token {
+            p_req = p_req.bearer_auth(t);
+        }
+        if let Ok(resp) = p_req.send().await
+            && resp.status().is_success()
+            && let Ok(v) = resp.json::<Value>().await
+        {
+            let remote_state = v["state"].as_str().unwrap_or("open");
+            let is_merged =
+                v["merged"].as_bool().unwrap_or(false) || v["merged_at"].as_str().is_some();
+            if is_merged {
+                db::update_pr_state(pool, &old_pr.id, "merged").await?;
+            } else if remote_state == "closed" {
+                db::update_pr_state(pool, &old_pr.id, "closed").await?;
+            }
+        }
     }
 
     let all_prs = db::list_pull_requests(pool, &repo.id, false).await?;
