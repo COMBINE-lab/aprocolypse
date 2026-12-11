@@ -1,0 +1,30 @@
+# Example shareable custom rule pack (importable via Rules Studio -> Import Shareable Pack)
+pack_ref: community:bio-rnaseq-standards
+name: RNA-seq & Single-Cell Quantification Pack
+version: "1.0.0"
+description: Shareable community policy pack for transcriptomics pipelines (strandedness, UMI deduplication, count-matrix sparsity invariants).
+domain: bioinformatics
+rules:
+  - id: rnaseq/library-strandedness
+    title: Verify Stranded & Unstranded Library Types (ISR / ISF / IU)
+    description: Any edit to read orientation or fragment compatibility scoring must verify both stranded (ISR/ISF) and unstranded (IU) library configurations.
+    severity: blocker
+    category: bioinformatics
+    check_type: llm
+    path_globs: ["src/quant/**", "src/align/**"]
+    policy_slot: bio.rnaseq_strandedness
+    policy_value: explicit_test_required
+    suggested_gate_profile: bio-ref-cohort
+    enabled: true
+
+  - id: rnaseq/umi-collision-determinism
+    title: Deterministic UMI Deduplication Tie-Breaking
+    description: Changes to UMI collapse or equivalence-class assignment must preserve deterministic tie-breaking across thread counts.
+    severity: warn
+    category: scientific_integrity
+    check_type: llm
+    path_globs: ["src/quant/**", "src/umi/**"]
+    policy_slot: numerics.thread_determinism
+    policy_value: byte_identical
+    suggested_gate_profile: sci-numerical-equiv
+    enabled: true

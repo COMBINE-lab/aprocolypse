@@ -1,0 +1,18 @@
+# Example .aprocolypse/rules.yaml for a Bioinformatics Repository
+# Commit this file to your repo so all maintainers & agents share the exact same policy.
+version: "1"
+
+extends:
+  - builtin:core-scientific
+  - builtin:bioinformatics
+
+exclude_paths:
+  - "target/**"
+  - "docs/assets/**"
+
+# Explicit overrides cleanly resolve severity/parameter preferences across composed packs:
+overrides:
+  bio/peak-memory-streaming:
+    severity: warn
+    params:
+      max_rss_gb: 4
