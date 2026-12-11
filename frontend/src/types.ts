@@ -9,6 +9,7 @@ export interface Repository {
   local_path: string | null;
   contributing_md: string;
   rules_config_yaml: string;
+  rules_lock_json?: string;
   synced_at: string | null;
   created_at: string;
 }
@@ -30,6 +31,26 @@ export interface StaticFlag {
   line: number | null;
   evidence: string;
   rule_hint: string | null;
+  analysis_source?: string;
+}
+
+export interface ProvenanceSignal {
+  code: string;
+  label: string;
+  level: 'positive' | 'neutral' | 'caution';
+  detail: string;
+}
+
+export interface AuthorProvenance {
+  login: string;
+  association: string;
+  repo_merged_prs: number;
+  repo_closed_unmerged_prs: number;
+  account_age_days: number | null;
+  participated_in_linked_issue: boolean;
+  recent_cross_repo_prs_7d: number | null;
+  cross_repo_merge_rate: number | null;
+  signals: ProvenanceSignal[];
 }
 
 export interface PullRequest {
@@ -41,6 +62,7 @@ export interface PullRequest {
   author: string;
   author_association: string;
   author_merged_prs: number;
+  author_provenance?: AuthorProvenance;
   state: 'open' | 'merged' | 'closed';
   is_draft: boolean;
   head_sha: string;
@@ -57,6 +79,9 @@ export interface PullRequest {
   comments_count: number;
   html_url: string;
   static_flags: StaticFlag[];
+  github_check_status?: string | null;
+  github_check_url?: string | null;
+  synced_labels?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -94,6 +119,7 @@ export interface TriageRun {
   suggested_questions: string[];
   suggested_gate_profiles: string[];
   delta_summary: string | null;
+  used_worktree?: boolean;
   raw_output: string;
   created_at: string;
 }
@@ -136,6 +162,15 @@ export interface ValidationProfile {
   created_at: string;
 }
 
+export interface ValidationMetrics {
+  runtime_sec?: number | null;
+  peak_rss_mb?: number | null;
+  spearman_rho?: number | null;
+  f1_score?: number | null;
+  exit_code?: number | null;
+  custom?: Record<string, string>;
+}
+
 export interface ValidationGate {
   id: string;
   pr_id: string;
@@ -150,6 +185,13 @@ export interface ValidationGate {
   assignee: string;
   evidence_note: string;
   synced_to_github: boolean;
+  runner_kind?: string;
+  runner_command?: string;
+  runner_workflow?: string;
+  last_run_at?: string | null;
+  last_run_exit_code?: number | null;
+  last_run_output?: string;
+  metrics?: ValidationMetrics;
   created_at: string;
   updated_at: string;
 }
@@ -298,12 +340,30 @@ export interface RepoRulesConfig {
   rules: RuleDefinition[];
 }
 
+export interface LockedPackEntry {
+  pack_ref: string;
+  source_kind: string;
+  version: string;
+  resolved_commit: string | null;
+  source_url: string | null;
+  sha256: string;
+  rule_count: number;
+}
+
+export interface RulesLockfile {
+  schema_version: string;
+  generated_at: string;
+  ruleset_hash: string;
+  packs: LockedPackEntry[];
+}
+
 export interface ResolvedRuleset {
   config: RepoRulesConfig;
   active_packs: RulePackSummary[];
   rules: ResolvedRule[];
   conflicts: RuleConflict[];
   lock_hash: string;
+  lockfile?: RulesLockfile;
 }
 
 export interface TriageProgressEvent {

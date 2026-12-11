@@ -86,6 +86,11 @@ export function DiffViewer({
               <div className="space-y-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <SeverityPill severity={fl.severity} />
+                  {fl.analysis_source && (
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 border border-cyan-500/30 uppercase">
+                      {fl.analysis_source}
+                    </span>
+                  )}
                   <span className="font-semibold">{fl.title}</span>
                   {fl.rule_hint && (
                     <span className="font-mono text-[11px] text-slate-400">

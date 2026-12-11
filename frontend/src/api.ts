@@ -41,10 +41,15 @@ export const api = {
 
   // Repos
   listRepos: () => request<{ repositories: Repository[] }>('/api/repos'),
-  syncRepo: (owner: string, name: string, max_prs = 30) =>
+  syncRepo: (owner: string, name: string, max_prs = 30, local_path?: string) =>
     request<{ repository: Repository; synced_prs: number }>('/api/repos/sync', {
       method: 'POST',
-      body: JSON.stringify({ owner, name, max_prs }),
+      body: JSON.stringify({ owner, name, max_prs, local_path: local_path || null }),
+    }),
+  setRepoLocalPath: (repoId: string, localPath: string | null) =>
+    request<{ repository: Repository }>(`/api/repos/${encodeURIComponent(repoId)}/local-path`, {
+      method: 'PUT',
+      body: JSON.stringify({ local_path: localPath }),
     }),
   resetDemo: () => request<{ status: string }>('/api/repos/demo/reset', { method: 'POST' }),
 
@@ -78,6 +83,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ comment: comment || null }),
     }),
+  syncPrGithubStatus: (prId: string, syncStatus = true, syncLabels = true) =>
+    request<{
+      check_status: string;
+      check_url: string;
+      synced_labels: string[];
+      simulated: boolean;
+    }>(`/api/prs/${encodeURIComponent(prId)}/sync-github-status`, {
+      method: 'POST',
+      body: JSON.stringify({ sync_status: syncStatus, sync_labels: syncLabels }),
+    }),
 
   // Collisions
   getCollisions: (repoId: string) =>
@@ -103,17 +118,32 @@ export const api = {
       body: JSON.stringify({ yaml_content: yamlContent, source_kind: 'local' }),
     }),
   getRepoRules: (repoId: string) =>
-    request<{ resolved: ResolvedRuleset; yaml: string; contributing_md: string }>(
-      `/api/repos/${encodeURIComponent(repoId)}/rules`
-    ),
+    request<{
+      resolved: ResolvedRuleset;
+      yaml: string;
+      lockfile_json?: string;
+      contributing_md: string;
+    }>(`/api/repos/${encodeURIComponent(repoId)}/rules`),
   updateRepoRules: (repoId: string, yaml: string) =>
-    request<{ resolved: ResolvedRuleset; yaml: string; contributing_md: string }>(
-      `/api/repos/${encodeURIComponent(repoId)}/rules`,
-      {
-        method: 'PUT',
-        body: JSON.stringify({ yaml }),
-      }
-    ),
+    request<{
+      resolved: ResolvedRuleset;
+      yaml: string;
+      lockfile_json?: string;
+      contributing_md: string;
+    }>(`/api/repos/${encodeURIComponent(repoId)}/rules`, {
+      method: 'PUT',
+      body: JSON.stringify({ yaml }),
+    }),
+  syncRemoteRulePacks: (repoId: string, packRef?: string) =>
+    request<{
+      synced_packs: RulePack[];
+      errors: string[];
+      resolved: ResolvedRuleset;
+      lockfile_json: string;
+    }>(`/api/repos/${encodeURIComponent(repoId)}/rules/sync-remote`, {
+      method: 'POST',
+      body: JSON.stringify({ pack_ref: packRef || null }),
+    }),
   lintRepoRules: (repoId: string, providerId?: string) =>
     request<{ provider: string; semantic_conflicts: RuleConflict[] }>(
       `/api/repos/${encodeURIComponent(repoId)}/rules/lint`,
@@ -144,6 +174,10 @@ export const api = {
   deleteGate: (gateId: string) =>
     request<{ deleted: string }>(`/api/gates/${encodeURIComponent(gateId)}`, {
       method: 'DELETE',
+    }),
+  runGateHook: (gateId: string) =>
+    request<ValidationGate>(`/api/gates/${encodeURIComponent(gateId)}/run`, {
+      method: 'POST',
     }),
   getGatesMarkdown: (prId: string) =>
     request<{ markdown: string }>(`/api/prs/${encodeURIComponent(prId)}/gates/markdown`),

@@ -8,24 +8,24 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use crate::db;
-use crate::models::{GithubAuthStatus, PrFileDiff, PullRequest, Repository};
-use crate::rule_packs;
+use crate::models::{
+    AuthorProvenance, GithubAuthStatus, PrFileDiff, ProvenanceSignal, PullRequest, Repository,
+    RulePack, TriageRun, ValidationGate,
+};
+use crate::rule_packs::{self, RemotePackRef};
 use crate::scanner;
 
 pub async fn resolve_github_token(pool: &SqlitePool) -> Option<(String, String)> {
-    // 1. Saved PAT in local SQLite settings
     if let Ok(Some(pat)) = db::get_setting(pool, "github_token").await
         && !pat.trim().is_empty()
     {
         return Some((pat.trim().to_string(), "saved_pat".into()));
     }
-    // 2. Environment variable
     if let Ok(tok) = std::env::var("GITHUB_TOKEN")
         && !tok.trim().is_empty()
     {
         return Some((tok.trim().to_string(), "env_token".into()));
     }
-    // 3. `gh auth token` CLI auto-detection
     if let Ok(Ok(out)) = tokio::time::timeout(
         Duration::from_secs(4),
         Command::new("gh").args(["auth", "token"]).output(),
@@ -43,7 +43,7 @@ pub async fn resolve_github_token(pool: &SqlitePool) -> Option<(String, String)>
 
 fn gh_client() -> Result<Client> {
     Ok(Client::builder()
-        .user_agent("aPRocolypse/0.1")
+        .user_agent("aPRocolypse/0.2")
         .timeout(Duration::from_secs(30))
         .build()?)
 }
@@ -103,6 +103,146 @@ pub async fn check_github_auth(pool: &SqlitePool) -> GithubAuthStatus {
     }
 }
 
+/// Builds non-blocking, informative contributor provenance signals.
+/// Designed to surface spray-gun agent patterns softly without blocking first-time academic contributors.
+pub fn build_provenance_signals(mut prov: AuthorProvenance) -> AuthorProvenance {
+    let mut signals = Vec::new();
+
+    if matches!(
+        prov.association.as_str(),
+        "MEMBER" | "OWNER" | "COLLABORATOR"
+    ) {
+        signals.push(ProvenanceSignal {
+            code: "CORE_MEMBER".into(),
+            label: "Core / Collaborator".into(),
+            level: "positive".into(),
+            detail: format!("@{} is a repository {}.", prov.login, prov.association.to_lowercase()),
+        });
+    } else if prov.repo_merged_prs >= 2 {
+        signals.push(ProvenanceSignal {
+            code: "RETURNING_CONTRIBUTOR".into(),
+            label: format!("{} prior merged PRs", prov.repo_merged_prs),
+            level: "positive".into(),
+            detail: format!(
+                "@{} has {} merged PR(s) in this repository ({} closed unmerged).",
+                prov.login, prov.repo_merged_prs, prov.repo_closed_unmerged_prs
+            ),
+        });
+    } else if prov.repo_merged_prs == 0 {
+        signals.push(ProvenanceSignal {
+            code: "FIRST_TIME_CONTRIBUTOR".into(),
+            label: "First-time contributor".into(),
+            level: "neutral".into(),
+            detail: "No prior merged PRs in this repo. Treat warmly—many scientific OSS fixes come from domain researchers.".into(),
+        });
+    }
+
+    if prov.participated_in_linked_issue {
+        signals.push(ProvenanceSignal {
+            code: "ISSUE_DISCUSSED".into(),
+            label: "Discussed linked issue".into(),
+            level: "positive".into(),
+            detail: "Author engaged in a linked GitHub issue prior to submitting this PR.".into(),
+        });
+    }
+
+    if let Some(recent_7d) = prov.recent_cross_repo_prs_7d
+        && recent_7d >= 8
+    {
+        let rate_str = prov
+            .cross_repo_merge_rate
+            .map(|r| format!(" ({:.0}% merge rate)", r * 100.0))
+            .unwrap_or_default();
+        let low_rate = prov.cross_repo_merge_rate.map(|r| r < 0.25).unwrap_or(false);
+        signals.push(ProvenanceSignal {
+            code: "HIGH_CROSS_REPO_VELOCITY".into(),
+            label: format!("{recent_7d} PRs / 7d across repos"),
+            level: if low_rate { "caution" } else { "neutral" }.into(),
+            detail: format!(
+                "High cross-repository PR volume: {recent_7d} PRs opened in the last 7 days{rate_str}. Consider asking a quick proof-of-understanding question."
+            ),
+        });
+    }
+
+    if let Some(days) = prov.account_age_days
+        && days < 30
+    {
+        signals.push(ProvenanceSignal {
+            code: "NEW_GITHUB_ACCOUNT".into(),
+            label: format!("Account age {days}d"),
+            level: "neutral".into(),
+            detail: format!("GitHub account was created {days} day(s) ago."),
+        });
+    }
+
+    prov.signals = signals;
+    prov
+}
+
+async fn fetch_author_provenance(
+    client: &Client,
+    token: Option<&str>,
+    owner: &str,
+    repo_name: &str,
+    login: &str,
+    association: &str,
+    linked_issues: &[i64],
+) -> AuthorProvenance {
+    let mut prov = AuthorProvenance {
+        login: login.to_string(),
+        association: association.to_string(),
+        repo_merged_prs: if matches!(association, "MEMBER" | "OWNER" | "COLLABORATOR") {
+            10
+        } else if association == "CONTRIBUTOR" {
+            2
+        } else {
+            0
+        },
+        participated_in_linked_issue: !linked_issues.is_empty(),
+        ..Default::default()
+    };
+
+    // Best-effort lightweight lookup of repo merged PR count + 7d cross-repo PR velocity
+    let merged_q = format!(
+        "https://api.github.com/search/issues?q=repo:{owner}/{repo_name}+is:pr+is:merged+author:{login}&per_page=1"
+    );
+    let mut m_req = client
+        .get(&merged_q)
+        .header("Accept", "application/vnd.github+json");
+    if let Some(t) = token {
+        m_req = m_req.bearer_auth(t);
+    }
+    if let Ok(resp) = m_req.send().await
+        && resp.status().is_success()
+        && let Ok(v) = resp.json::<Value>().await
+        && let Some(cnt) = v["total_count"].as_i64()
+    {
+        prov.repo_merged_prs = cnt;
+    }
+
+    let week_ago = (chrono::Utc::now() - chrono::Duration::days(7))
+        .format("%Y-%m-%d")
+        .to_string();
+    let recent_q = format!(
+        "https://api.github.com/search/issues?q=is:pr+author:{login}+created:>={week_ago}&per_page=1"
+    );
+    let mut r_req = client
+        .get(&recent_q)
+        .header("Accept", "application/vnd.github+json");
+    if let Some(t) = token {
+        r_req = r_req.bearer_auth(t);
+    }
+    if let Ok(resp) = r_req.send().await
+        && resp.status().is_success()
+        && let Ok(v) = resp.json::<Value>().await
+        && let Some(cnt) = v["total_count"].as_i64()
+    {
+        prov.recent_cross_repo_prs_7d = Some(cnt);
+    }
+
+    build_provenance_signals(prov)
+}
+
 fn extract_linked_issues(text: &str) -> Vec<i64> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
@@ -140,11 +280,111 @@ async fn fetch_repo_text_file(
     }
 }
 
+/// Resolves a remote rule pack (`github:owner/repo/path@ref` or `https://...`),
+/// pins its commit SHA and SHA-256 content digest, and caches it in `custom_rule_packs`.
+pub async fn resolve_remote_pack(pool: &SqlitePool, pack_ref: &str) -> Result<RulePack> {
+    let parsed = rule_packs::parse_remote_pack_ref(pack_ref)
+        .with_context(|| format!("`{pack_ref}` is not a valid remote pack reference (use `github:owner/repo/path.yaml@ref` or `https://...`)"))?;
+    let token = resolve_github_token(pool).await.map(|(t, _)| t);
+    let client = gh_client()?;
+
+    let (yaml_content, resolved_commit, source_url, source_kind) = match parsed {
+        RemotePackRef::Github {
+            owner,
+            repo,
+            path,
+            git_ref,
+        } => {
+            // 1. Resolve exact commit SHA for `@ref`
+            let commit_url = format!("https://api.github.com/repos/{owner}/{repo}/commits/{git_ref}");
+            let mut c_req = client
+                .get(&commit_url)
+                .header("Accept", "application/vnd.github+json");
+            if let Some(ref t) = token {
+                c_req = c_req.bearer_auth(t);
+            }
+            let resolved_sha = match c_req.send().await {
+                Ok(r) if r.status().is_success() => r
+                    .json::<Value>()
+                    .await
+                    .ok()
+                    .and_then(|v| v["sha"].as_str().map(String::from)),
+                _ => None,
+            };
+            let fetch_ref = resolved_sha.as_deref().unwrap_or(&git_ref);
+
+            // 2. Fetch raw YAML pinned at that exact SHA/ref
+            let raw_url = format!(
+                "https://api.github.com/repos/{owner}/{repo}/contents/{path}?ref={fetch_ref}"
+            );
+            let mut f_req = client
+                .get(&raw_url)
+                .header("Accept", "application/vnd.github.raw+json");
+            if let Some(ref t) = token {
+                f_req = f_req.bearer_auth(t);
+            }
+            let resp = f_req
+                .send()
+                .await
+                .with_context(|| format!("failed to fetch remote pack `{pack_ref}`"))?;
+            if !resp.status().is_success() {
+                bail!(
+                    "GitHub returned HTTP {} when fetching `{pack_ref}`",
+                    resp.status()
+                );
+            }
+            let body = resp.text().await?;
+            let html_source = format!(
+                "https://github.com/{owner}/{repo}/blob/{fetch_ref}/{path}"
+            );
+            (body, resolved_sha, Some(html_source), "github")
+        }
+        RemotePackRef::Url(url) => {
+            let resp = client
+                .get(&url)
+                .send()
+                .await
+                .with_context(|| format!("failed to fetch rule pack URL `{url}`"))?;
+            if !resp.status().is_success() {
+                bail!("HTTP {} fetching rule pack `{url}`", resp.status());
+            }
+            let body = resp.text().await?;
+            (body, None, Some(url), "url")
+        }
+    };
+
+    let mut pack: RulePack = serde_yaml::from_str(&yaml_content)
+        .with_context(|| format!("remote pack `{pack_ref}` is not valid RulePack YAML"))?;
+    let sha256 = rule_packs::hash_yaml(&yaml_content);
+    pack.pack_ref = pack_ref.to_string();
+    pack.content_hash = sha256.clone();
+    pack.is_builtin = false;
+    pack.resolved_commit = resolved_commit.clone();
+    pack.source_url = source_url.clone();
+
+    db::upsert_custom_rule_pack(
+        pool,
+        &pack.pack_ref,
+        &pack.name,
+        &pack.description,
+        &pack.version,
+        source_kind,
+        &sha256,
+        &yaml_content,
+        resolved_commit.as_deref(),
+        source_url.as_deref(),
+    )
+    .await?;
+
+    Ok(pack)
+}
+
 pub async fn sync_github_repository(
     pool: &SqlitePool,
     owner: &str,
     name: &str,
     max_prs: usize,
+    local_path: Option<String>,
 ) -> Result<(Repository, usize)> {
     let token = resolve_github_token(pool).await.map(|(t, _)| t);
     let client = gh_client()?;
@@ -180,7 +420,6 @@ pub async fn sync_github_repository(
     let full_name = format!("{owner}/{name}");
     let now = chrono::Utc::now().to_rfc3339();
 
-    // Reuse existing repo ID if already stored
     let existing = db::list_repositories(pool)
         .await?
         .into_iter()
@@ -203,15 +442,18 @@ pub async fn sync_github_repository(
             .as_str()
             .unwrap_or("main")
             .to_string(),
-        local_path: existing.and_then(|r| r.local_path),
+        local_path: local_path.or_else(|| existing.as_ref().and_then(|r| r.local_path.clone())),
         contributing_md: contributing,
         rules_config_yaml: rules_yaml,
+        rules_lock_json: existing
+            .as_ref()
+            .map(|r| r.rules_lock_json.clone())
+            .unwrap_or_default(),
         synced_at: Some(now.clone()),
         created_at: now.clone(),
     };
     db::upsert_repository(pool, &repo).await?;
 
-    // Fetch open PRs
     let prs_url = format!(
         "https://api.github.com/repos/{owner}/{name}/pulls?state=open&per_page={}",
         max_prs.min(50)
@@ -236,7 +478,6 @@ pub async fn sync_github_repository(
         }
         let head_sha = item["head"]["sha"].as_str().unwrap_or("").to_string();
 
-        // Fetch changed files + patches
         let files_url = format!(
             "https://api.github.com/repos/{owner}/{name}/pulls/{number}/files?per_page=50"
         );
@@ -263,7 +504,6 @@ pub async fn sync_github_repository(
             _ => vec![],
         };
 
-        // Fetch combined CI status
         let ci_status = if !head_sha.is_empty() {
             let checks_url = format!(
                 "https://api.github.com/repos/{owner}/{name}/commits/{head_sha}/check-runs"
@@ -312,6 +552,25 @@ pub async fn sync_github_repository(
                     .collect()
             })
             .unwrap_or_default();
+        let author = item["user"]["login"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_string();
+        let assoc = item["author_association"]
+            .as_str()
+            .unwrap_or("NONE")
+            .to_string();
+
+        let provenance = fetch_author_provenance(
+            &client,
+            token.as_deref(),
+            owner,
+            name,
+            &author,
+            &assoc,
+            &linked_issues,
+        )
+        .await;
 
         let mut pr = PullRequest {
             id: format!("{}-pr-{}", repo.id, number),
@@ -319,21 +578,10 @@ pub async fn sync_github_repository(
             number,
             title,
             body,
-            author: item["user"]["login"].as_str().unwrap_or("unknown").into(),
-            author_association: item["author_association"]
-                .as_str()
-                .unwrap_or("NONE")
-                .into(),
-            author_merged_prs: if matches!(
-                item["author_association"].as_str(),
-                Some("MEMBER") | Some("OWNER") | Some("COLLABORATOR")
-            ) {
-                10
-            } else if item["author_association"].as_str() == Some("CONTRIBUTOR") {
-                2
-            } else {
-                0
-            },
+            author,
+            author_association: assoc,
+            author_merged_prs: provenance.repo_merged_prs,
+            author_provenance: provenance,
             state: item["state"].as_str().unwrap_or("open").into(),
             is_draft: item["draft"].as_bool().unwrap_or(false),
             head_sha,
@@ -350,6 +598,9 @@ pub async fn sync_github_repository(
             comments_count: item["comments"].as_i64().unwrap_or(0),
             html_url: item["html_url"].as_str().unwrap_or("").into(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: item["created_at"].as_str().unwrap_or(&now).into(),
             updated_at: item["updated_at"].as_str().unwrap_or(&now).into(),
         };
@@ -358,12 +609,172 @@ pub async fn sync_github_repository(
         synced_count += 1;
     }
 
-    // Recompute PR collisions
     let all_prs = db::list_pull_requests(pool, &repo.id, false).await?;
     let rels = crate::collisions::compute_relationships(&repo.id, &all_prs);
     db::replace_relationships(pool, &repo.id, &rels).await?;
 
     Ok((repo, synced_count))
+}
+
+/// Mirrors validation gates to a GitHub commit status (`aprocolypse/validation-gates`)
+/// and applies structured triage/gate labels on maintainer approval.
+pub async fn sync_pr_status_and_labels(
+    pool: &SqlitePool,
+    repo: &Repository,
+    pr: &PullRequest,
+    latest_triage: Option<&TriageRun>,
+    gates: &[ValidationGate],
+    collision_count: usize,
+    sync_status: bool,
+    sync_labels: bool,
+) -> Result<(String, String, Vec<String>)> {
+    let total = gates.len();
+    let satisfied = gates
+        .iter()
+        .filter(|g| g.status == "passed" || g.status == "waived")
+        .count();
+    let check_state = if total == 0 || satisfied == total {
+        "success"
+    } else {
+        "pending"
+    };
+    let description = if total == 0 {
+        "aPRocolypse: no open validation gates".to_string()
+    } else {
+        format!("aPRocolypse: {satisfied}/{total} validation gate(s) satisfied")
+    };
+
+    let mut labels_to_apply: Vec<String> = Vec::new();
+    if let Some(t) = latest_triage {
+        let lane_label = match t.category.as_str() {
+            "fast_track_safe" => "triage:fast-track",
+            "likely_good_needs_validation" => "triage:needs-validation",
+            "behavioral_algorithmic_change" => "triage:algorithmic",
+            "large_feature" => "triage:large-feature",
+            "duplicate_competing" => "triage:competing",
+            "policy_violation" => "triage:policy-violation",
+            _ => "triage:reviewed",
+        };
+        labels_to_apply.push(lane_label.into());
+    }
+    if total > 0 {
+        labels_to_apply.push(if satisfied == total {
+            "gates:passed".into()
+        } else {
+            "gates:required".into()
+        });
+    }
+    if collision_count > 0 {
+        labels_to_apply.push("pr:collision".into());
+    }
+
+    if repo.source == "demo" {
+        let url = format!(
+            "https://github.com/{}/pull/{}/checks#aprocolypse-demo",
+            repo.full_name, pr.number
+        );
+        let applied = if sync_labels {
+            labels_to_apply.clone()
+        } else {
+            pr.synced_labels.clone()
+        };
+        db::update_pr_github_sync(pool, &pr.id, check_state, &url, &applied).await?;
+        return Ok((check_state.into(), url, applied));
+    }
+
+    let (token, _) = resolve_github_token(pool)
+        .await
+        .context("GitHub authentication required to sync commit status and labels.")?;
+    let client = gh_client()?;
+
+    let mut status_url = pr.github_check_url.clone().unwrap_or_default();
+    if sync_status {
+        let url = format!(
+            "https://api.github.com/repos/{}/{}/statuses/{}",
+            repo.owner, repo.name, pr.head_sha
+        );
+        let resp = client
+            .post(&url)
+            .bearer_auth(&token)
+            .header("Accept", "application/vnd.github+json")
+            .json(&json!({
+                "state": check_state,
+                "context": "aprocolypse/validation-gates",
+                "description": description,
+                "target_url": pr.html_url
+            }))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            let err = resp.text().await.unwrap_or_default();
+            bail!("GitHub commit status sync failed: {err}");
+        }
+        status_url = format!("{}/checks", pr.html_url);
+    }
+
+    let applied_labels = if sync_labels && !labels_to_apply.is_empty() {
+        let url = format!(
+            "https://api.github.com/repos/{}/{}/issues/{}/labels",
+            repo.owner, repo.name, pr.number
+        );
+        let resp = client
+            .post(&url)
+            .bearer_auth(&token)
+            .header("Accept", "application/vnd.github+json")
+            .json(&json!({ "labels": labels_to_apply }))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            let err = resp.text().await.unwrap_or_default();
+            bail!("GitHub label sync failed: {err}");
+        }
+        labels_to_apply
+    } else {
+        pr.synced_labels.clone()
+    };
+
+    db::update_pr_github_sync(pool, &pr.id, check_state, &status_url, &applied_labels).await?;
+    Ok((check_state.into(), status_url, applied_labels))
+}
+
+pub async fn dispatch_github_workflow(
+    pool: &SqlitePool,
+    repo: &Repository,
+    pr: &PullRequest,
+    workflow: &str,
+    dataset_uri: &str,
+) -> Result<String> {
+    let (token, _) = resolve_github_token(pool)
+        .await
+        .context("GitHub authentication required to dispatch GitHub Actions workflows.")?;
+    let client = gh_client()?;
+    let url = format!(
+        "https://api.github.com/repos/{}/{}/actions/workflows/{}/dispatches",
+        repo.owner, repo.name, workflow
+    );
+    let resp = client
+        .post(&url)
+        .bearer_auth(&token)
+        .header("Accept", "application/vnd.github+json")
+        .json(&json!({
+            "ref": repo.default_branch,
+            "inputs": {
+                "pr_number": pr.number.to_string(),
+                "head_sha": pr.head_sha,
+                "dataset_uri": dataset_uri
+            }
+        }))
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let err = resp.text().await.unwrap_or_default();
+        bail!("GitHub workflow dispatch failed ({status}): {err}");
+    }
+    Ok(format!(
+        "Dispatched workflow `{workflow}` on `{}` for PR #{} ({}).",
+        repo.full_name, pr.number, pr.head_sha
+    ))
 }
 
 pub async fn post_pr_comment(

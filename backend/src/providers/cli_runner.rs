@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail};
+use std::path::Path;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -80,7 +81,13 @@ pub async fn detect_local_clis() -> Vec<CliDetectionStatus> {
 }
 
 /// Runs a local CLI coding agent in non-interactive, read-only prompt mode and returns stdout.
-pub async fn run_cli_prompt(provider: &ProviderConfig, prompt: &str) -> Result<String> {
+/// When `worktree_dir` is provided, executes inside the temporary detached PR head worktree
+/// so the CLI agent can inspect surrounding call sites, definitions, and tests.
+pub async fn run_cli_prompt(
+    provider: &ProviderConfig,
+    prompt: &str,
+    worktree_dir: Option<&Path>,
+) -> Result<String> {
     let default_bin = match provider.kind.as_str() {
         "cli_codex" => "codex",
         "cli_claude" => "claude",
@@ -101,12 +108,19 @@ pub async fn run_cli_prompt(provider: &ProviderConfig, prompt: &str) -> Result<S
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
+    if let Some(wt) = worktree_dir {
+        cmd.current_dir(wt);
+    }
+
     match provider.kind.as_str() {
         "cli_codex" => {
             cmd.arg("exec")
                 .arg("--sandbox")
                 .arg("read-only")
                 .arg("--skip-git-repo-check");
+            if let Some(wt) = worktree_dir {
+                cmd.arg("-C").arg(wt);
+            }
             if !provider.model.trim().is_empty() {
                 cmd.arg("-m").arg(provider.model.trim());
             }

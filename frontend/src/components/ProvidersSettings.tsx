@@ -3,6 +3,7 @@ import {
   Bot,
   CheckCircle2,
   Cpu,
+  FolderGit2,
   GitBranch,
   KeyRound,
   RefreshCw,
@@ -12,14 +13,16 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
-import type { CliDetectionStatus, GithubAuthStatus, ProviderConfig } from '../types';
+import type { CliDetectionStatus, GithubAuthStatus, ProviderConfig, Repository } from '../types';
 
 export function ProvidersSettings({
+  activeRepo,
   providers,
   onProvidersChanged,
   onRepoSynced,
   onNotify,
 }: {
+  activeRepo: Repository | null;
   providers: ProviderConfig[];
   onProvidersChanged: () => void;
   onRepoSynced: (repoId: string) => void;
@@ -29,12 +32,18 @@ export function ProvidersSettings({
   const [ghAuth, setGhAuth] = useState<GithubAuthStatus | null>(null);
   const [pat, setPat] = useState('');
   const [repoInput, setRepoInput] = useState('');
+  const [syncLocalPath, setSyncLocalPath] = useState('');
+  const [repoLocalPath, setRepoLocalPath] = useState(activeRepo?.local_path || '');
   const [maxPrs, setMaxPrs] = useState(25);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }>>(
     {}
   );
   const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    setRepoLocalPath(activeRepo?.local_path || '');
+  }, [activeRepo?.id, activeRepo?.local_path]);
 
   async function refreshSystem() {
     try {
@@ -95,14 +104,30 @@ export function ProvidersSettings({
     }
     setSyncing(true);
     try {
-      const res = await api.syncRepo(owner, name, maxPrs);
+      const res = await api.syncRepo(owner, name, maxPrs, syncLocalPath.trim() || undefined);
       onNotify(`Synced ${res.synced_prs} open PR(s) from ${res.repository.full_name}.`);
       setRepoInput('');
+      setSyncLocalPath('');
       onRepoSynced(res.repository.id);
     } catch (e: unknown) {
       onNotify(e instanceof Error ? e.message : 'GitHub sync failed', true);
     } finally {
       setSyncing(false);
+    }
+  }
+
+  async function handleSaveLocalPath() {
+    if (!activeRepo) return;
+    try {
+      await api.setRepoLocalPath(activeRepo.id, repoLocalPath.trim() || null);
+      onProvidersChanged();
+      onNotify(
+        repoLocalPath.trim()
+          ? `Linked local clone "${repoLocalPath.trim()}" for read-only PR worktrees & validation hooks.`
+          : 'Cleared local clone path.'
+      );
+    } catch (e: unknown) {
+      onNotify(e instanceof Error ? e.message : 'Failed to save local path', true);
     }
   }
 
@@ -215,8 +240,43 @@ export function ProvidersSettings({
               {syncing ? 'Syncing...' : 'Sync PRs'}
             </button>
           </div>
+          <input
+            value={syncLocalPath}
+            onChange={(e) => setSyncLocalPath(e.target.value)}
+            placeholder="Optional local git clone path (e.g. /Users/you/src/salmon) for read-only worktree triage"
+            className="w-full px-3 py-1.5 text-xs rounded-md bg-[#0b101b] border border-slate-800 text-slate-300 font-mono"
+          />
         </div>
       </div>
+
+      {/* Active Repo Local Worktree Clone Path */}
+      {activeRepo && (
+        <div className="p-4 rounded-xl border border-slate-800 bg-[#111927] space-y-2.5">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+              <FolderGit2 className="w-4 h-4 text-cyan-400" />
+              Local Git Clone for Read-Only PR Worktrees ({activeRepo.full_name})
+            </h3>
+            <span className="text-[11px] font-mono text-slate-400">
+              CLI agents & local validation hooks run in isolated detached worktrees
+            </span>
+          </div>
+          <div className="flex gap-2">
+            <input
+              value={repoLocalPath}
+              onChange={(e) => setRepoLocalPath(e.target.value)}
+              placeholder="/path/to/local/git/clone (optional)"
+              className="flex-1 px-3 py-1.5 text-xs rounded-md bg-[#0b101b] border border-slate-700 text-slate-200 font-mono"
+            />
+            <button
+              onClick={handleSaveLocalPath}
+              className="px-3.5 py-1.5 rounded-md text-xs font-semibold bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 cursor-pointer"
+            >
+              Save Clone Path
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Auto-Detected Local CLI Coding Agents */}
       <div className="p-4 rounded-xl border border-slate-800 bg-[#111927] space-y-3">

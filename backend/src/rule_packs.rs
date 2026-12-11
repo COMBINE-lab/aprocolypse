@@ -3,14 +3,51 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::models::{
-    RepoRulesConfig, ResolvedRule, ResolvedRuleset, RuleConflict, RuleDefinition, RulePack,
-    RulePackSummary,
+    LockedPackEntry, RepoRulesConfig, ResolvedRule, ResolvedRuleset, RuleConflict, RuleDefinition,
+    RulePack, RulePackSummary, RulesLockfile,
 };
 
 pub fn hash_yaml(content: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(content.as_bytes());
-    hex::encode(hasher.finalize())[..16].to_string()
+    hex::encode(hasher.finalize())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemotePackRef {
+    Github {
+        owner: String,
+        repo: String,
+        path: String,
+        git_ref: String,
+    },
+    Url(String),
+}
+
+/// Parses `github:owner/repo/path/to/pack.yaml@ref` or `https://...` remote pack references.
+pub fn parse_remote_pack_ref(pack_ref: &str) -> Option<RemotePackRef> {
+    let trimmed = pack_ref.trim();
+    if let Some(rest) = trimmed.strip_prefix("github:") {
+        let (path_part, git_ref) = match rest.rsplit_once('@') {
+            Some((p, r)) if !r.trim().is_empty() => (p, r.trim().to_string()),
+            _ => (rest, "main".to_string()),
+        };
+        let mut segs = path_part.splitn(3, '/');
+        let owner = segs.next()?.trim();
+        let repo = segs.next()?.trim();
+        let path = segs.next()?.trim();
+        if !owner.is_empty() && !repo.is_empty() && !path.is_empty() {
+            return Some(RemotePackRef::Github {
+                owner: owner.to_string(),
+                repo: repo.to_string(),
+                path: path.to_string(),
+                git_ref,
+            });
+        }
+    } else if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        return Some(RemotePackRef::Url(trimmed.to_string()));
+    }
+    None
 }
 
 pub fn builtin_packs() -> Vec<RulePack> {
@@ -24,6 +61,8 @@ pub fn builtin_packs() -> Vec<RulePack> {
             default_exclude_paths: vec![],
             is_builtin: true,
             content_hash: String::new(),
+            resolved_commit: None,
+            source_url: None,
             rules: vec![
                 RuleDefinition {
                     id: "sci/tolerance-integrity".into(),
@@ -126,6 +165,8 @@ pub fn builtin_packs() -> Vec<RulePack> {
             default_exclude_paths: vec![],
             is_builtin: true,
             content_hash: String::new(),
+            resolved_commit: None,
+            source_url: None,
             rules: vec![
                 RuleDefinition {
                     id: "bio/coordinate-bounds".into(),
@@ -228,6 +269,8 @@ pub fn builtin_packs() -> Vec<RulePack> {
             default_exclude_paths: vec![],
             is_builtin: true,
             content_hash: String::new(),
+            resolved_commit: None,
+            source_url: None,
             rules: vec![
                 RuleDefinition {
                     id: "strict-ai/forbid-ai-pr-body".into(),
@@ -339,6 +382,7 @@ pub fn resolve_ruleset(
     }
 
     let mut active_packs = Vec::new();
+    let mut locked_packs: Vec<LockedPackEntry> = Vec::new();
     let mut conflicts: Vec<RuleConflict> = Vec::new();
     let mut rule_map: BTreeMap<String, ResolvedRule> = BTreeMap::new();
     let mut seen_pack_defs: HashMap<String, Vec<String>> = HashMap::new();
@@ -354,6 +398,25 @@ pub fn resolve_ruleset(
                 rule_count: pack.rules.len(),
                 is_builtin: pack.is_builtin,
                 content_hash: pack.content_hash.clone(),
+                resolved_commit: pack.resolved_commit.clone(),
+            });
+            let source_kind = if pack.is_builtin {
+                "builtin"
+            } else if pack.pack_ref.starts_with("github:") {
+                "github"
+            } else if pack.pack_ref.starts_with("http://") || pack.pack_ref.starts_with("https://") {
+                "url"
+            } else {
+                "local"
+            };
+            locked_packs.push(LockedPackEntry {
+                pack_ref: pack.pack_ref.clone(),
+                source_kind: source_kind.into(),
+                version: pack.version.clone(),
+                resolved_commit: pack.resolved_commit.clone(),
+                source_url: pack.source_url.clone(),
+                sha256: pack.content_hash.clone(),
+                rule_count: pack.rules.len(),
             });
 
             for rule in &pack.rules {
@@ -564,7 +627,14 @@ pub fn resolve_ruleset(
 
     let rules: Vec<ResolvedRule> = rule_map.into_values().collect();
     let lock_material = serde_json::to_string(&(&active_packs, &rules)).unwrap_or_default();
-    let lock_hash = hash_yaml(&lock_material);
+    let full_hash = hash_yaml(&lock_material);
+    let lock_hash = full_hash[..16].to_string();
+    let lockfile = RulesLockfile {
+        schema_version: "1".into(),
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        ruleset_hash: full_hash,
+        packs: locked_packs,
+    };
 
     Ok(ResolvedRuleset {
         config,
@@ -572,6 +642,7 @@ pub fn resolve_ruleset(
         rules,
         conflicts,
         lock_hash,
+        lockfile,
     })
 }
 

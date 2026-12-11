@@ -1,0 +1,33 @@
+/* COMBINE-lab sea-teal accent, matching the oarfish Starlight theme. */
+:root {
+	--sl-color-accent-low: #0b2e33;
+	--sl-color-accent: #1f8a96;
+	--sl-color-accent-high: #b9e6ea;
+}
+
+:root[data-theme='light'] {
+	--sl-color-accent-low: #cdeef1;
+	--sl-color-accent: #146b75;
+	--sl-color-accent-high: #0b3a40;
+}
+
+/* Keep CLI flags and rule IDs in table cells on one line. */
+.sl-markdown-content td code {
+	white-space: nowrap;
+}
+
+/* Crisp dark frame for embedded dashboard screenshots and banner. */
+.apro-banner {
+	display: block;
+	margin: 0 auto 1.5rem auto;
+	border-radius: 12px;
+	border: 1px solid rgba(31, 138, 150, 0.25);
+	max-width: 760px;
+	width: 100%;
+}
+
+.apro-shot {
+	border-radius: 10px;
+	border: 1px solid rgba(148, 163, 184, 0.22);
+	margin: 1rem 0;
+}

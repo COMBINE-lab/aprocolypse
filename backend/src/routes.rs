@@ -25,11 +25,12 @@ use crate::github;
 use crate::models::{
     MergeCheck, MergePreflight, PrDashboardItem, PrDetailResponse, PrRelationship, ProviderConfig,
     PullRequest, ReplyDraft, RulePack, TriageProgressEvent, TriageRun, ValidationGate,
-    ValidationProfile,
+    ValidationMetrics, ValidationProfile,
 };
 use crate::providers::{self, TriageContext};
 use crate::rule_packs;
 use crate::scanner;
+use crate::validation_runner;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -79,6 +80,7 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/api/repos", get(list_repos))
         .route("/api/repos/sync", post(sync_repo))
         .route("/api/repos/demo/reset", post(reset_demo))
+        .route("/api/repos/{repo_id}/local-path", put(set_repo_local_path))
         // PRs & triage
         .route("/api/repos/{repo_id}/prs", get(list_repo_prs))
         .route("/api/repos/{repo_id}/triage-batch", post(triage_batch))
@@ -86,24 +88,37 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/api/prs/{pr_id}/triage", post(triage_single_pr))
         .route("/api/prs/{pr_id}/merge", post(merge_pr))
         .route("/api/prs/{pr_id}/close", post(close_pr))
+        .route(
+            "/api/prs/{pr_id}/sync-github-status",
+            post(sync_pr_github_status),
+        )
         // Collisions
         .route("/api/repos/{repo_id}/collisions", get(get_collisions))
         .route(
             "/api/repos/{repo_id}/collisions/recompute",
             post(recompute_collisions),
         )
-        // Composable rule packs & conflict detection
+        // Composable rule packs, remote resolution, lockfiles & conflict detection
         .route("/api/rule-packs", get(list_rule_packs))
         .route("/api/rule-packs/import", post(import_rule_pack))
         .route("/api/repos/{repo_id}/rules", get(get_repo_rules))
         .route("/api/repos/{repo_id}/rules", put(update_repo_rules))
+        .route(
+            "/api/repos/{repo_id}/rules/sync-remote",
+            post(sync_remote_rule_packs),
+        )
+        .route(
+            "/api/repos/{repo_id}/rules/lockfile",
+            get(get_repo_rules_lockfile),
+        )
         .route("/api/repos/{repo_id}/rules/lint", post(lint_repo_rules))
-        // Validation profiles & gates
+        // Validation profiles, gates & automated runner hooks
         .route("/api/validation-profiles", get(list_validation_profiles))
         .route("/api/validation-profiles", post(create_validation_profile))
         .route("/api/prs/{pr_id}/gates", post(create_gate))
         .route("/api/gates/{gate_id}", put(update_gate))
         .route("/api/gates/{gate_id}", delete(delete_gate))
+        .route("/api/gates/{gate_id}/run", post(run_gate_hook))
         .route("/api/prs/{pr_id}/gates/markdown", get(render_gates_markdown))
         // Reply drafts
         .route("/api/prs/{pr_id}/drafts/generate", post(generate_draft))
@@ -169,6 +184,7 @@ struct SyncRepoReq {
     name: String,
     #[serde(default = "default_max_prs")]
     max_prs: usize,
+    local_path: Option<String>,
 }
 fn default_max_prs() -> usize {
     30
@@ -183,14 +199,39 @@ async fn sync_repo(
     if owner.is_empty() || name.is_empty() {
         return Err(ApiError::bad_request("Both `owner` and `name` are required."));
     }
+    let lp = req
+        .local_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let (repo, synced_count) =
-        github::sync_github_repository(&state.pool, owner, name, req.max_prs)
+        github::sync_github_repository(&state.pool, owner, name, req.max_prs, lp)
             .await
             .map_err(|e| ApiError::bad_request(e.to_string()))?;
     Ok(Json(json!({
         "repository": repo,
         "synced_prs": synced_count
     })))
+}
+
+#[derive(Deserialize)]
+struct SetLocalPathReq {
+    local_path: Option<String>,
+}
+
+async fn set_repo_local_path(
+    State(state): State<Arc<AppState>>,
+    Path(repo_id): Path<String>,
+    Json(req): Json<SetLocalPathReq>,
+) -> ApiResult<serde_json::Value> {
+    let cleaned = req
+        .local_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    db::update_repo_local_path(&state.pool, &repo_id, cleaned.as_deref()).await?;
+    let repo = db::get_repository(&state.pool, &repo_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Repository not found"))?;
+    Ok(Json(json!({ "repository": repo })))
 }
 
 async fn reset_demo(State(state): State<Arc<AppState>>) -> ApiResult<serde_json::Value> {
@@ -399,10 +440,12 @@ async fn get_pr_detail(
 async fn load_custom_packs(pool: &SqlitePool) -> Result<Vec<RulePack>, ApiError> {
     let rows = db::list_custom_rule_packs(pool).await?;
     let mut packs = Vec::new();
-    for (pack_ref, yaml_str, content_hash) in rows {
-        if let Ok(mut p) = serde_yaml::from_str::<RulePack>(&yaml_str) {
-            p.pack_ref = pack_ref;
-            p.content_hash = content_hash;
+    for stored in rows {
+        if let Ok(mut p) = serde_yaml::from_str::<RulePack>(&stored.yaml_content) {
+            p.pack_ref = stored.pack_ref;
+            p.content_hash = stored.content_hash;
+            p.resolved_commit = stored.resolved_commit;
+            p.source_url = stored.source_url;
             p.is_builtin = false;
             packs.push(p);
         }
@@ -641,6 +684,56 @@ async fn close_pr(
     Ok(Json(json!({ "status": "closed", "message": message })))
 }
 
+#[derive(Deserialize)]
+struct SyncPrGithubStatusReq {
+    #[serde(default = "default_true")]
+    sync_status: bool,
+    #[serde(default = "default_true")]
+    sync_labels: bool,
+}
+
+async fn sync_pr_github_status(
+    State(state): State<Arc<AppState>>,
+    Path(pr_id): Path<String>,
+    body: Option<Json<SyncPrGithubStatusReq>>,
+) -> ApiResult<serde_json::Value> {
+    let req = body
+        .map(|b| b.0)
+        .unwrap_or(SyncPrGithubStatusReq {
+            sync_status: true,
+            sync_labels: true,
+        });
+    let pr = db::get_pull_request(&state.pool, &pr_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("PR not found"))?;
+    let repo = db::get_repository(&state.pool, &pr.repo_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Repo not found"))?;
+    let latest = db::latest_triage_for_pr(&state.pool, &pr.id).await?;
+    let gates = db::list_validation_gates_for_pr(&state.pool, &pr.id).await?;
+    let rels = db::list_relationships_for_pr(&state.pool, &pr.id).await?;
+
+    let (check_status, check_url, synced_labels) = github::sync_pr_status_and_labels(
+        &state.pool,
+        &repo,
+        &pr,
+        latest.as_ref(),
+        &gates,
+        rels.len(),
+        req.sync_status,
+        req.sync_labels,
+    )
+    .await
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    Ok(Json(json!({
+        "check_status": check_status,
+        "check_url": check_url,
+        "synced_labels": synced_labels,
+        "simulated": repo.source == "demo"
+    })))
+}
+
 async fn get_collisions(
     State(state): State<Arc<AppState>>,
     Path(repo_id): Path<String>,
@@ -709,6 +802,8 @@ async fn import_rule_pack(
         &req.source_kind,
         &hash,
         &req.yaml_content,
+        pack.resolved_commit.as_deref(),
+        pack.source_url.as_deref(),
     )
     .await?;
     Ok(Json(pack))
@@ -724,9 +819,11 @@ async fn get_repo_rules(
     let custom_packs = load_custom_packs(&state.pool).await?;
     let resolved = rule_packs::resolve_ruleset(&repo.rules_config_yaml, &custom_packs)
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let lockfile_json = serde_json::to_string_pretty(&resolved.lockfile).unwrap_or_default();
     Ok(Json(json!({
         "resolved": resolved,
         "yaml": repo.rules_config_yaml,
+        "lockfile_json": lockfile_json,
         "contributing_md": repo.contributing_md
     })))
 }
@@ -747,11 +844,80 @@ async fn update_repo_rules(
     let custom_packs = load_custom_packs(&state.pool).await?;
     let resolved = rule_packs::resolve_ruleset(&req.yaml, &custom_packs)
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
-    db::update_repo_rules_yaml(&state.pool, &repo.id, &req.yaml).await?;
+    let lockfile_json = serde_json::to_string_pretty(&resolved.lockfile).unwrap_or_default();
+    db::update_repo_rules_yaml(&state.pool, &repo.id, &req.yaml, &lockfile_json).await?;
     Ok(Json(json!({
         "resolved": resolved,
         "yaml": req.yaml,
+        "lockfile_json": lockfile_json,
         "contributing_md": repo.contributing_md
+    })))
+}
+
+#[derive(Deserialize, Default)]
+struct SyncRemotePacksReq {
+    pack_ref: Option<String>,
+}
+
+async fn sync_remote_rule_packs(
+    State(state): State<Arc<AppState>>,
+    Path(repo_id): Path<String>,
+    body: Option<Json<SyncRemotePacksReq>>,
+) -> ApiResult<serde_json::Value> {
+    let repo = db::get_repository(&state.pool, &repo_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Repository not found"))?;
+    let req = body.map(|b| b.0).unwrap_or_default();
+
+    let mut refs_to_sync: Vec<String> = Vec::new();
+    if let Some(pr) = req.pack_ref.filter(|s| !s.trim().is_empty()) {
+        refs_to_sync.push(pr.trim().to_string());
+    } else if let Ok(cfg) = rule_packs::parse_repo_rules_config(&repo.rules_config_yaml) {
+        for ext in cfg.extends {
+            if rule_packs::parse_remote_pack_ref(&ext).is_some() {
+                refs_to_sync.push(ext);
+            }
+        }
+    }
+
+    let mut synced_packs = Vec::new();
+    let mut errors = Vec::new();
+    for r in refs_to_sync {
+        match github::resolve_remote_pack(&state.pool, &r).await {
+            Ok(p) => synced_packs.push(p),
+            Err(e) => errors.push(format!("{r}: {e}")),
+        }
+    }
+
+    let custom_packs = load_custom_packs(&state.pool).await?;
+    let resolved = rule_packs::resolve_ruleset(&repo.rules_config_yaml, &custom_packs)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let lockfile_json = serde_json::to_string_pretty(&resolved.lockfile).unwrap_or_default();
+    db::update_repo_rules_yaml(&state.pool, &repo.id, &repo.rules_config_yaml, &lockfile_json)
+        .await?;
+
+    Ok(Json(json!({
+        "synced_packs": synced_packs,
+        "errors": errors,
+        "resolved": resolved,
+        "lockfile_json": lockfile_json
+    })))
+}
+
+async fn get_repo_rules_lockfile(
+    State(state): State<Arc<AppState>>,
+    Path(repo_id): Path<String>,
+) -> ApiResult<serde_json::Value> {
+    let repo = db::get_repository(&state.pool, &repo_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Repository not found"))?;
+    let custom_packs = load_custom_packs(&state.pool).await?;
+    let resolved = rule_packs::resolve_ruleset(&repo.rules_config_yaml, &custom_packs)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let lockfile_json = serde_json::to_string_pretty(&resolved.lockfile).unwrap_or_default();
+    Ok(Json(json!({
+        "lockfile": resolved.lockfile,
+        "lockfile_json": lockfile_json
     })))
 }
 
@@ -835,6 +1001,9 @@ struct CreateGateReq {
     dataset_checksum: Option<String>,
     acceptance_criteria: Option<String>,
     assignee: Option<String>,
+    runner_kind: Option<String>,
+    runner_command: Option<String>,
+    runner_workflow: Option<String>,
 }
 
 async fn create_gate(
@@ -882,6 +1051,13 @@ async fn create_gate(
         assignee: req.assignee.unwrap_or_default(),
         evidence_note: String::new(),
         synced_to_github: false,
+        runner_kind: req.runner_kind.unwrap_or_else(|| "none".into()),
+        runner_command: req.runner_command.unwrap_or_default(),
+        runner_workflow: req.runner_workflow.unwrap_or_default(),
+        last_run_at: None,
+        last_run_exit_code: None,
+        last_run_output: String::new(),
+        metrics: ValidationMetrics::default(),
         created_at: now.clone(),
         updated_at: now,
     };
@@ -899,6 +1075,9 @@ struct UpdateGateReq {
     acceptance_criteria: Option<String>,
     assignee: Option<String>,
     evidence_note: Option<String>,
+    runner_kind: Option<String>,
+    runner_command: Option<String>,
+    runner_workflow: Option<String>,
 }
 
 async fn update_gate(
@@ -906,17 +1085,8 @@ async fn update_gate(
     Path(gate_id): Path<String>,
     Json(req): Json<UpdateGateReq>,
 ) -> ApiResult<ValidationGate> {
-    let row = sqlx::query("SELECT pr_id FROM validation_gates WHERE id = ?")
-        .bind(&gate_id)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError::not_found("Validation gate not found"))?;
-    let pr_id: String = sqlx::Row::get(&row, "pr_id");
-    let mut gate = db::list_validation_gates_for_pr(&state.pool, &pr_id)
+    let mut gate = db::get_validation_gate(&state.pool, &gate_id)
         .await?
-        .into_iter()
-        .find(|g| g.id == gate_id)
         .ok_or_else(|| ApiError::not_found("Validation gate not found"))?;
 
     if let Some(v) = req.title {
@@ -943,8 +1113,38 @@ async fn update_gate(
     if let Some(v) = req.evidence_note {
         gate.evidence_note = v;
     }
+    if let Some(v) = req.runner_kind {
+        gate.runner_kind = v;
+    }
+    if let Some(v) = req.runner_command {
+        gate.runner_command = v;
+    }
+    if let Some(v) = req.runner_workflow {
+        gate.runner_workflow = v;
+    }
     gate.updated_at = chrono::Utc::now().to_rfc3339();
     db::upsert_validation_gate(&state.pool, &gate).await?;
+    Ok(Json(gate))
+}
+
+async fn run_gate_hook(
+    State(state): State<Arc<AppState>>,
+    Path(gate_id): Path<String>,
+) -> ApiResult<ValidationGate> {
+    let mut gate = db::get_validation_gate(&state.pool, &gate_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Validation gate not found"))?;
+    let pr = db::get_pull_request(&state.pool, &gate.pr_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("PR not found"))?;
+    let repo = db::get_repository(&state.pool, &pr.repo_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Repository not found"))?;
+
+    validation_runner::run_validation_hook(&state.pool, &repo, &pr, &mut gate)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
     Ok(Json(gate))
 }
 
@@ -1384,6 +1584,7 @@ mod tests {
         assert_eq!(res_ok.status(), StatusCode::OK);
 
         let res_blocked = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -1395,6 +1596,61 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res_blocked.status(), StatusCode::BAD_REQUEST);
+
+        // 6. Execute automated validation runner hook on PR #204 benchmark gate
+        let res_hook = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/gates/gate-demo-204-2/run")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_hook.status(), StatusCode::OK);
+        let gate_body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res_hook.into_body(), 1_000_000).await.unwrap())
+                .unwrap();
+        assert_eq!(gate_body["status"], "passed");
+        assert!(gate_body["metrics"]["peak_rss_mb"].as_f64().is_some());
+
+        // 7. Sync GitHub commit status + structured labels (simulated cleanly in demo mode)
+        let res_sync = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/prs/demo-pr-204/sync-github-status")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "sync_status": true, "sync_labels": true }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_sync.status(), StatusCode::OK);
+        let sync_body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res_sync.into_body(), 1_000_000).await.unwrap())
+                .unwrap();
+        assert_eq!(sync_body["check_status"], "pending");
+        assert!(!sync_body["synced_labels"].as_array().unwrap().is_empty());
+
+        // 8. Export deterministic .aprocolypse/rules.lock.json
+        let res_lock = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/repos/demo-bioflow-kmerkit/rules/lockfile")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_lock.status(), StatusCode::OK);
+        let lock_body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res_lock.into_body(), 1_000_000).await.unwrap())
+                .unwrap();
+        assert!(lock_body["lockfile"]["packs"].as_array().unwrap().len() >= 2);
 
         let _ = std::fs::remove_file(tmp);
     }

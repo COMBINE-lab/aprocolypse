@@ -8,16 +8,20 @@ import {
   ExternalLink,
   FileCode2,
   FlaskConical,
+  FolderGit2,
   GitCompare,
   GitMerge,
   HelpCircle,
   MessageSquare,
+  Play,
   Plus,
   RefreshCw,
   Send,
   ShieldAlert,
   ShieldCheck,
+  Tag,
   Trash2,
+  UserCheck,
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
@@ -67,7 +71,11 @@ export function PrInspector({
   const [gateDatasetName, setGateDatasetName] = useState('');
   const [gateDatasetUri, setGateDatasetUri] = useState('');
   const [gateCriteria, setGateCriteria] = useState('');
+  const [gateRunnerKind, setGateRunnerKind] = useState('none');
+  const [gateRunnerCommand, setGateRunnerCommand] = useState('');
+  const [gateRunnerWorkflow, setGateRunnerWorkflow] = useState('');
   const [gatesMarkdown, setGatesMarkdown] = useState<string | null>(null);
+  const [expandedGateLog, setExpandedGateLog] = useState<string | null>(null);
 
   // Reply drafter state
   const [draftIntent, setDraftIntent] = useState('request_validation');
@@ -178,17 +186,58 @@ export function PrInspector({
         dataset_name: gateDatasetName,
         dataset_uri: gateDatasetUri,
         acceptance_criteria: gateCriteria,
+        runner_kind: gateRunnerKind,
+        runner_command: gateRunnerCommand,
+        runner_workflow: gateRunnerWorkflow,
       });
       setGateTitle('');
       setGateDatasetName('');
       setGateDatasetUri('');
       setGateCriteria('');
+      setGateRunnerKind('none');
+      setGateRunnerCommand('');
+      setGateRunnerWorkflow('');
       setShowCustomGate(false);
       await loadDetail();
       onMutated();
       onNotify('Added custom validation gate.');
     } catch (e: unknown) {
       onNotify(e instanceof Error ? e.message : 'Failed to create gate', true);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleRunGateHook(gate: ValidationGate) {
+    setBusy(`run-gate-${gate.id}`);
+    try {
+      const updated = await api.runGateHook(gate.id);
+      setExpandedGateLog(updated.id);
+      await loadDetail();
+      onMutated();
+      onNotify(
+        `Ran validation hook for "${gate.title}" → status: ${updated.status}${
+          updated.metrics?.spearman_rho ? ` (Spearman ρ=${updated.metrics.spearman_rho})` : ''
+        }.`
+      );
+    } catch (e: unknown) {
+      onNotify(e instanceof Error ? e.message : 'Validation hook failed', true);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleSyncGithubStatus() {
+    setBusy('sync-gh');
+    try {
+      const res = await api.syncPrGithubStatus(pr.id, true, true);
+      await loadDetail();
+      onMutated();
+      onNotify(
+        `${res.simulated ? 'Simulated sync' : 'Synced'} check \`aprocolypse/validation-gates\` (${res.check_status}) + ${res.synced_labels.length} label(s).`
+      );
+    } catch (e: unknown) {
+      onNotify(e instanceof Error ? e.message : 'GitHub status/label sync failed', true);
     } finally {
       setBusy(null);
     }
@@ -351,26 +400,57 @@ export function PrInspector({
                 <span className="text-[11px] font-mono text-slate-400">
                   conf {Math.round(latest_triage.confidence * 100)}% · {latest_triage.model_or_cli}
                 </span>
+                {latest_triage.used_worktree && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                    <FolderGit2 className="w-3 h-3" /> worktree
+                  </span>
+                )}
               </>
+            )}
+            {pr.github_check_status && (
+              <span
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono rounded border ${
+                  pr.github_check_status === 'success'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                }`}
+              >
+                <Tag className="w-3 h-3" /> check:{pr.github_check_status}
+              </span>
             )}
           </div>
 
-          <button
-            onClick={() => setShowPreflight((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-mono border transition cursor-pointer ${
-              merge_preflight.safe_to_merge
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-            }`}
-          >
-            {merge_preflight.safe_to_merge ? (
-              <ShieldCheck className="w-3.5 h-3.5" />
-            ) : (
-              <ShieldAlert className="w-3.5 h-3.5" />
-            )}
-            Merge Guardrails:{' '}
-            {merge_preflight.checks.filter((c) => c.passed).length}/{merge_preflight.checks.length}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              disabled={busy !== null}
+              onClick={handleSyncGithubStatus}
+              title="Mirror validation gate checklist to GitHub commit status & structured triage labels"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-mono bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
+            >
+              <Tag className="w-3.5 h-3.5 text-cyan-400" />
+              {busy === 'sync-gh'
+                ? 'Syncing...'
+                : repoSource === 'demo'
+                  ? 'Sync Check & Labels (Sim)'
+                  : 'Sync Check & Labels'}
+            </button>
+            <button
+              onClick={() => setShowPreflight((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-mono border transition cursor-pointer ${
+                merge_preflight.safe_to_merge
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                  : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+              }`}
+            >
+              {merge_preflight.safe_to_merge ? (
+                <ShieldCheck className="w-3.5 h-3.5" />
+              ) : (
+                <ShieldAlert className="w-3.5 h-3.5" />
+              )}
+              Merge Guardrails:{' '}
+              {merge_preflight.checks.filter((c) => c.passed).length}/{merge_preflight.checks.length}
+            </button>
+          </div>
         </div>
 
         {showPreflight && (
@@ -527,6 +607,45 @@ export function PrInspector({
               </div>
             )}
 
+            {/* Contributor Provenance Signals (lightweight, non-blocking context) */}
+            {pr.author_provenance && pr.author_provenance.signals.length > 0 && (
+              <div className="p-3 rounded-lg border border-slate-800 bg-[#111927] flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 inline-flex items-center gap-1.5 mr-1">
+                    <UserCheck className="w-3.5 h-3.5 text-cyan-400" />
+                    Contributor Context (@{pr.author})
+                  </span>
+                  {pr.author_provenance.signals.map((sig) => (
+                    <span
+                      key={sig.code}
+                      title={sig.detail}
+                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono border ${
+                        sig.level === 'positive'
+                          ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                          : sig.level === 'caution'
+                            ? 'bg-amber-500/15 text-amber-200 border-amber-500/35'
+                            : 'bg-slate-800 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      {sig.label}
+                    </span>
+                  ))}
+                </div>
+                {pr.synced_labels && pr.synced_labels.length > 0 && (
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {pr.synced_labels.map((lb) => (
+                      <span
+                        key={lb}
+                        className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-cyan-950/60 text-cyan-300 border border-cyan-500/30"
+                      >
+                        {lb}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Executive Summary + PR Body */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div className="p-4 rounded-lg border border-slate-800 bg-[#111927] space-y-2.5">
@@ -574,6 +693,11 @@ export function PrInspector({
                       <div className="space-y-0.5">
                         <div className="flex items-center gap-2 flex-wrap">
                           <SeverityPill severity={f.severity} />
+                          {f.analysis_source && (
+                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 border border-cyan-500/30 uppercase">
+                              {f.analysis_source}
+                            </span>
+                          )}
                           <span className="font-semibold text-slate-100">{f.title}</span>
                           {f.file && (
                             <span className="font-mono text-[11px] text-cyan-300">{f.file}</span>
@@ -764,6 +888,31 @@ export function PrInspector({
                     placeholder="Acceptance criteria (e.g. Spearman rho >= 0.9995, peak RSS <= 4 GB)"
                     className="md:col-span-2 px-2.5 py-1.5 rounded bg-[#111927] border border-slate-700 text-slate-100"
                   />
+                  <select
+                    value={gateRunnerKind}
+                    onChange={(e) => setGateRunnerKind(e.target.value)}
+                    className="px-2.5 py-1.5 rounded bg-[#111927] border border-slate-700 text-slate-100"
+                  >
+                    <option value="none">Runner Hook: Manual Verification</option>
+                    <option value="local_command">Runner Hook: Local Command / Snakemake / Nextflow</option>
+                    <option value="github_workflow">Runner Hook: GitHub Actions Workflow Dispatch</option>
+                  </select>
+                  {gateRunnerKind === 'local_command' && (
+                    <input
+                      value={gateRunnerCommand}
+                      onChange={(e) => setGateRunnerCommand(e.target.value)}
+                      placeholder="Command (e.g. snakemake --cores 4 benchmarks/chr22.smk)"
+                      className="px-2.5 py-1.5 rounded bg-[#111927] border border-slate-700 text-slate-100 font-mono"
+                    />
+                  )}
+                  {gateRunnerKind === 'github_workflow' && (
+                    <input
+                      value={gateRunnerWorkflow}
+                      onChange={(e) => setGateRunnerWorkflow(e.target.value)}
+                      placeholder="Workflow file (e.g. validate-cohort.yml)"
+                      className="px-2.5 py-1.5 rounded bg-[#111927] border border-slate-700 text-slate-100 font-mono"
+                    />
+                  )}
                   <div className="md:col-span-2 flex justify-end gap-2">
                     <button
                       onClick={() => setShowCustomGate(false)}
@@ -822,6 +971,21 @@ export function PrInspector({
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {gate.runner_kind && gate.runner_kind !== 'none' && (
+                          <button
+                            disabled={busy !== null}
+                            onClick={() => handleRunGateHook(gate)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 disabled:opacity-40 cursor-pointer"
+                            title={
+                              gate.runner_kind === 'github_workflow'
+                                ? `Dispatch workflow: ${gate.runner_workflow}`
+                                : `Run command: ${gate.runner_command}`
+                            }
+                          >
+                            <Play className="w-3 h-3" />
+                            {busy === `run-gate-${gate.id}` ? 'Running...' : 'Run Hook'}
+                          </button>
+                        )}
                         <select
                           value={gate.status}
                           onChange={(e) => handleGateStatus(gate, e.target.value)}
@@ -841,6 +1005,73 @@ export function PrInspector({
                         </button>
                       </div>
                     </div>
+
+                    {/* Runner Hook Command & Parsed Benchmark Metrics */}
+                    {gate.runner_kind && gate.runner_kind !== 'none' && (
+                      <div className="p-2.5 rounded-md bg-[#0b101b] border border-slate-800/90 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2 flex-wrap font-mono text-[11px]">
+                          <span className="text-slate-400 truncate">
+                            <span className="text-cyan-400 uppercase mr-1.5">
+                              {gate.runner_kind === 'github_workflow' ? 'gh-workflow' : 'local-hook'}
+                            </span>
+                            {gate.runner_kind === 'github_workflow'
+                              ? gate.runner_workflow
+                              : gate.runner_command}
+                          </span>
+                          {gate.last_run_output && (
+                            <button
+                              onClick={() =>
+                                setExpandedGateLog((prev) => (prev === gate.id ? null : gate.id))
+                              }
+                              className="text-cyan-300 hover:underline shrink-0 cursor-pointer"
+                            >
+                              {expandedGateLog === gate.id ? 'Hide Output' : 'View Run Output'}
+                            </button>
+                          )}
+                        </div>
+
+                        {gate.metrics &&
+                          (gate.metrics.runtime_sec != null ||
+                            gate.metrics.peak_rss_mb != null ||
+                            gate.metrics.spearman_rho != null ||
+                            gate.metrics.f1_score != null) && (
+                            <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
+                              {gate.metrics.runtime_sec != null && (
+                                <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-200">
+                                  runtime: {gate.metrics.runtime_sec}s
+                                </span>
+                              )}
+                              {gate.metrics.peak_rss_mb != null && (
+                                <span className="px-2 py-0.5 rounded bg-slate-800 text-cyan-200">
+                                  peak RSS: {(gate.metrics.peak_rss_mb / 1024).toFixed(2)} GB
+                                </span>
+                              )}
+                              {gate.metrics.spearman_rho != null && (
+                                <span
+                                  className={`px-2 py-0.5 rounded ${
+                                    gate.metrics.spearman_rho >= 0.9995
+                                      ? 'bg-emerald-500/20 text-emerald-200'
+                                      : 'bg-rose-500/20 text-rose-200'
+                                  }`}
+                                >
+                                  Spearman ρ: {gate.metrics.spearman_rho.toFixed(4)}
+                                </span>
+                              )}
+                              {gate.metrics.f1_score != null && (
+                                <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-200">
+                                  F1: {gate.metrics.f1_score.toFixed(3)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                        {expandedGateLog === gate.id && gate.last_run_output && (
+                          <pre className="p-2.5 rounded bg-[#070b12] border border-slate-800 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-44 whitespace-pre-wrap">
+                            {gate.last_run_output}
+                          </pre>
+                        )}
+                      </div>
+                    )}
 
                     <div className="flex items-center gap-2">
                       <input

@@ -6,7 +6,9 @@ import {
   CheckCircle2,
   Download,
   FileCode2,
+  Globe,
   Layers,
+  Lock,
   PackagePlus,
   Save,
   ShieldAlert,
@@ -49,10 +51,14 @@ export function RulesStudio({
   const [packs, setPacks] = useState<RulePack[]>([]);
   const [resolved, setResolved] = useState<ResolvedRuleset | null>(null);
   const [yamlText, setYamlText] = useState('');
+  const [lockfileJson, setLockfileJson] = useState('');
   const [contributingMd, setContributingMd] = useState('');
   const [semanticConflicts, setSemanticConflicts] = useState<RuleConflict[]>([]);
-  const [subTab, setSubTab] = useState<'composer' | 'yaml' | 'contributing' | 'import'>('composer');
+  const [subTab, setSubTab] = useState<'composer' | 'yaml' | 'lockfile' | 'contributing' | 'import'>('composer');
   const [importYaml, setImportYaml] = useState(SAMPLE_CUSTOM_PACK);
+  const [remotePackRef, setRemotePackRef] = useState(
+    'github:COMBINE-lab/aprocolypse/examples/rnaseq-community-pack.yaml@main'
+  );
   const [busy, setBusy] = useState<string | null>(null);
 
   async function load() {
@@ -61,6 +67,7 @@ export function RulesStudio({
       setPacks(pRes.packs);
       setResolved(rRes.resolved);
       setYamlText(rRes.yaml);
+      setLockfileJson(rRes.lockfile_json || '');
       setContributingMd(rRes.contributing_md);
       onRulesChanged(rRes.resolved.conflicts.length);
     } catch (e: unknown) {
@@ -79,6 +86,7 @@ export function RulesStudio({
       const res = await api.updateRepoRules(repoId, nextYaml);
       setResolved(res.resolved);
       setYamlText(res.yaml);
+      setLockfileJson(res.lockfile_json || '');
       onRulesChanged(res.resolved.conflicts.length);
       onNotify(msg);
     } catch (e: unknown) {
@@ -86,6 +94,36 @@ export function RulesStudio({
     } finally {
       setBusy(null);
     }
+  }
+
+  async function handleSyncRemotePack() {
+    if (!remotePackRef.trim()) return;
+    setBusy('remote');
+    try {
+      const res = await api.syncRemoteRulePacks(repoId, remotePackRef.trim());
+      if (res.errors.length > 0) {
+        onNotify(res.errors.join('; '), true);
+      } else {
+        await load();
+        onNotify(
+          `Fetched & pinned remote pack "${remotePackRef.trim()}" into rules.lock.json.`
+        );
+      }
+    } catch (e: unknown) {
+      onNotify(e instanceof Error ? e.message : 'Remote pack fetch failed', true);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function downloadLockfile() {
+    const blob = new Blob([lockfileJson], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'rules.lock.json';
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   function togglePack(packRef: string) {
@@ -268,12 +306,13 @@ export function RulesStudio({
       )}
 
       {/* Sub-navigation */}
-      <div className="flex items-center gap-1 border-b border-slate-800 pb-2">
+      <div className="flex items-center gap-1 border-b border-slate-800 pb-2 flex-wrap">
         {(
           [
             { id: 'composer', label: 'Pack Composer & Effective Rules', icon: <Sparkles className="w-3.5 h-3.5" /> },
             { id: 'yaml', label: '.aprocolypse/rules.yaml', icon: <FileCode2 className="w-3.5 h-3.5" /> },
-            { id: 'import', label: 'Import Shareable Pack', icon: <PackagePlus className="w-3.5 h-3.5" /> },
+            { id: 'lockfile', label: 'rules.lock.json', icon: <Lock className="w-3.5 h-3.5" /> },
+            { id: 'import', label: 'Import / Remote Pack', icon: <PackagePlus className="w-3.5 h-3.5" /> },
             { id: 'contributing', label: 'CONTRIBUTING.md', icon: <BookOpen className="w-3.5 h-3.5" /> },
           ] as const
         ).map((t) => (
@@ -429,28 +468,77 @@ export function RulesStudio({
         </div>
       )}
 
-      {subTab === 'import' && (
+      {subTab === 'lockfile' && (
         <div className="space-y-3">
-          <p className="text-xs text-slate-400">
-            Paste any shareable aPRocolypse Rule Pack YAML (from a colleague, lab repo, or community
-            consortium like Bioconda / Scientific Python). Once imported, you can compose it into
-            any repository with full conflict detection.
-          </p>
-          <textarea
-            value={importYaml}
-            onChange={(e) => setImportYaml(e.target.value)}
-            rows={18}
-            className="w-full p-4 rounded-xl bg-[#0d1421] border border-slate-800 font-mono text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-cyan-500/50"
-          />
-          <div className="flex justify-end">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <p className="text-xs text-slate-400">
+              Deterministic lockfile pinning resolved commit SHAs and SHA-256 digests for all active
+              built-in, local, and remote packs. Commit to{' '}
+              <code className="font-mono text-cyan-300">.aprocolypse/rules.lock.json</code>.
+            </p>
             <button
-              disabled={busy !== null}
-              onClick={handleImportPack}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 cursor-pointer"
+              onClick={downloadLockfile}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 cursor-pointer"
             >
-              <PackagePlus className="w-3.5 h-3.5" />
-              Import Shareable Pack
+              <Download className="w-3.5 h-3.5" />
+              Export rules.lock.json
             </button>
+          </div>
+          <pre className="p-4 rounded-xl bg-[#0d1421] border border-slate-800 font-mono text-xs text-slate-200 overflow-x-auto leading-relaxed">
+            {lockfileJson || '{}'}
+          </pre>
+        </div>
+      )}
+
+      {subTab === 'import' && (
+        <div className="space-y-5">
+          {/* Remote GitHub / URL pack fetcher */}
+          <div className="p-4 rounded-xl border border-cyan-500/35 bg-[#111927] space-y-2.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
+              <Globe className="w-4 h-4" />
+              Fetch & Pin Remote Pack (`github:owner/repo/path.yaml@ref` or HTTPS URL)
+            </div>
+            <p className="text-xs text-slate-400">
+              Resolves the exact Git commit SHA on GitHub, computes the SHA-256 digest, caches the
+              pack locally, and records the pin in <code className="font-mono">rules.lock.json</code>.
+            </p>
+            <div className="flex gap-2">
+              <input
+                value={remotePackRef}
+                onChange={(e) => setRemotePackRef(e.target.value)}
+                placeholder="github:owner/repo/path/to/pack.yaml@v1.0.0"
+                className="flex-1 px-3 py-1.5 rounded-md bg-[#0b101b] border border-slate-700 text-xs font-mono text-slate-100"
+              />
+              <button
+                disabled={busy !== null || !remotePackRef.trim()}
+                onClick={handleSyncRemotePack}
+                className="px-3.5 py-1.5 rounded-md text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 disabled:opacity-40 cursor-pointer shrink-0"
+              >
+                {busy === 'remote' ? 'Resolving...' : 'Fetch & Pin Pack'}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <p className="text-xs text-slate-400">
+              Or paste any portable YAML Rule Pack directly:
+            </p>
+            <textarea
+              value={importYaml}
+              onChange={(e) => setImportYaml(e.target.value)}
+              rows={16}
+              className="w-full p-4 rounded-xl bg-[#0d1421] border border-slate-800 font-mono text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-cyan-500/50"
+            />
+            <div className="flex justify-end">
+              <button
+                disabled={busy !== null}
+                onClick={handleImportPack}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 cursor-pointer"
+              >
+                <PackagePlus className="w-3.5 h-3.5" />
+                Import Shareable Pack
+              </button>
+            </div>
           </div>
         </div>
       )}

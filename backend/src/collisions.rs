@@ -294,7 +294,7 @@ pub fn build_clusters(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::PrFileDiff;
+    use crate::models::{AuthorProvenance, PrFileDiff};
 
     fn mk_pr(id: &str, num: i64, title: &str, issues: Vec<i64>, files: Vec<&str>) -> PullRequest {
         PullRequest {
@@ -306,6 +306,7 @@ mod tests {
             author: "alice".into(),
             author_association: "CONTRIBUTOR".into(),
             author_merged_prs: 2,
+            author_provenance: AuthorProvenance::default(),
             state: "open".into(),
             is_draft: false,
             head_sha: "sha".into(),
@@ -331,6 +332,9 @@ mod tests {
             comments_count: 0,
             html_url: "".into(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: "".into(),
             updated_at: "".into(),
         }

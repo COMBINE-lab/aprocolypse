@@ -3,8 +3,10 @@ use sqlx::SqlitePool;
 
 use crate::collisions;
 use crate::db;
+use crate::github;
 use crate::models::{
-    PrFileDiff, ProviderConfig, PullRequest, Repository, ValidationGate, ValidationProfile,
+    AuthorProvenance, PrFileDiff, ProviderConfig, PullRequest, Repository, ValidationGate,
+    ValidationMetrics, ValidationProfile,
 };
 use crate::providers::{self, TriageContext};
 use crate::rule_packs;
@@ -221,6 +223,10 @@ Thank you for helping improve `kmerkit` (fast Rust + Python sequence indexing, i
 5. **Algorithmic Changes:** Changes to minimizer sampling, alignment scoring, EM quantification, or FDR defaults must include validation on the `GRCh38 chr22` reference cohort (Zenodo DOI `10.5281/zenodo.10492811`).
 "#;
 
+    let default_rules_yaml = rule_packs::default_bioinformatics_repo_rules_yaml();
+    let initial_resolved = rule_packs::resolve_ruleset(&default_rules_yaml, &[])?;
+    let initial_lock_json = serde_json::to_string_pretty(&initial_resolved.lockfile)?;
+
     let repo = Repository {
         id: DEMO_REPO_ID.into(),
         owner: "bioflow-rs".into(),
@@ -231,7 +237,8 @@ Thank you for helping improve `kmerkit` (fast Rust + Python sequence indexing, i
         default_branch: "main".into(),
         local_path: None,
         contributing_md: contributing_md.into(),
-        rules_config_yaml: rule_packs::default_bioinformatics_repo_rules_yaml(),
+        rules_config_yaml: default_rules_yaml,
+        rules_lock_json: initial_lock_json,
         synced_at: Some(now.clone()),
         created_at: now.clone(),
     };
@@ -240,13 +247,14 @@ Thank you for helping improve `kmerkit` (fast Rust + Python sequence indexing, i
     let mut demo_prs = build_demo_prs(&now);
     for pr in &mut demo_prs {
         pr.static_flags = scanner::scan_pr(pr);
+        pr.author_provenance = build_demo_provenance(pr);
         db::upsert_pull_request(pool, pr).await?;
     }
 
     let rels = collisions::compute_relationships(DEMO_REPO_ID, &demo_prs);
     db::replace_relationships(pool, DEMO_REPO_ID, &rels).await?;
 
-    // Seed realistic validation gates on key PRs
+    // Seed realistic validation gates on key PRs (including runner hooks!)
     let gates = vec![
         ValidationGate {
             id: "gate-demo-204-1".into(),
@@ -262,6 +270,13 @@ Thank you for helping improve `kmerkit` (fast Rust + Python sequence indexing, i
             assignee: "@rob".into(),
             evidence_note: "".into(),
             synced_to_github: false,
+            runner_kind: "local_command".into(),
+            runner_command: "snakemake --cores 4 --snakefile benchmarks/chr22_cohort.smk --config pr=204".into(),
+            runner_workflow: "".into(),
+            last_run_at: None,
+            last_run_exit_code: None,
+            last_run_output: "".into(),
+            metrics: ValidationMetrics::default(),
             created_at: now.clone(),
             updated_at: now.clone(),
         },
@@ -279,6 +294,13 @@ Thank you for helping improve `kmerkit` (fast Rust + Python sequence indexing, i
             assignee: "".into(),
             evidence_note: "".into(),
             synced_to_github: false,
+            runner_kind: "local_command".into(),
+            runner_command: "hyperfine --warmup 1 './target/release/kmerkit quant -t 8 SRR12345678.fq.gz'".into(),
+            runner_workflow: "".into(),
+            last_run_at: None,
+            last_run_exit_code: None,
+            last_run_output: "".into(),
+            metrics: ValidationMetrics::default(),
             created_at: now.clone(),
             updated_at: now.clone(),
         },
@@ -296,6 +318,13 @@ Thank you for helping improve `kmerkit` (fast Rust + Python sequence indexing, i
             assignee: "@core-align".into(),
             evidence_note: "".into(),
             synced_to_github: false,
+            runner_kind: "github_workflow".into(),
+            runner_command: "".into(),
+            runner_workflow: "validate-ont-hg002.yml".into(),
+            last_run_at: None,
+            last_run_exit_code: None,
+            last_run_output: "".into(),
+            metrics: ValidationMetrics::default(),
             created_at: now.clone(),
             updated_at: now.clone(),
         },
@@ -313,6 +342,13 @@ Thank you for helping improve `kmerkit` (fast Rust + Python sequence indexing, i
             assignee: "".into(),
             evidence_note: "".into(),
             synced_to_github: false,
+            runner_kind: "local_command".into(),
+            runner_command: "nextflow run benchmarks/ont_rss.nf -profile test --threads 8".into(),
+            runner_workflow: "".into(),
+            last_run_at: None,
+            last_run_exit_code: None,
+            last_run_output: "".into(),
+            metrics: ValidationMetrics::default(),
             created_at: now.clone(),
             updated_at: now.clone(),
         },
@@ -331,6 +367,18 @@ Thank you for helping improve `kmerkit` (fast Rust + Python sequence indexing, i
             assignee: "".into(),
             evidence_note: "Verified by unit test `test_truncated_bgzf_returns_err` in commit 9e2c11a.".into(),
             synced_to_github: true,
+            runner_kind: "local_command".into(),
+            runner_command: "cargo test --test test_bam_parallel".into(),
+            runner_workflow: "".into(),
+            last_run_at: Some(now.clone()),
+            last_run_exit_code: Some(0),
+            last_run_output: "test test_truncated_bgzf_returns_err ... ok\nRUNTIME_SEC=1.4\nPEAK_RSS_MB=84".into(),
+            metrics: ValidationMetrics {
+                runtime_sec: Some(1.4),
+                peak_rss_mb: Some(84.0),
+                exit_code: Some(0),
+                ..Default::default()
+            },
             created_at: now.clone(),
             updated_at: now.clone(),
         },
@@ -348,6 +396,18 @@ Thank you for helping improve `kmerkit` (fast Rust + Python sequence indexing, i
             assignee: "".into(),
             evidence_note: "Added determinism test in commit 9e2c11a; CI green.".into(),
             synced_to_github: true,
+            runner_kind: "local_command".into(),
+            runner_command: "cargo test --test test_bam_parallel test_deterministic_order_8_threads".into(),
+            runner_workflow: "".into(),
+            last_run_at: Some(now.clone()),
+            last_run_exit_code: Some(0),
+            last_run_output: "test test_deterministic_order_8_threads ... ok\nRUNTIME_SEC=2.1".into(),
+            metrics: ValidationMetrics {
+                runtime_sec: Some(2.1),
+                peak_rss_mb: Some(142.0),
+                exit_code: Some(0),
+                ..Default::default()
+            },
             created_at: now.clone(),
             updated_at: now.clone(),
         },
@@ -365,6 +425,13 @@ Thank you for helping improve `kmerkit` (fast Rust + Python sequence indexing, i
             assignee: "".into(),
             evidence_note: "".into(),
             synced_to_github: false,
+            runner_kind: "local_command".into(),
+            runner_command: "snakemake --cores 8 benchmarks/bam_rss.smk".into(),
+            runner_workflow: "".into(),
+            last_run_at: None,
+            last_run_exit_code: None,
+            last_run_output: "".into(),
+            metrics: ValidationMetrics::default(),
             created_at: now.clone(),
             updated_at: now.clone(),
         },
@@ -410,6 +477,32 @@ Thank you for helping improve `kmerkit` (fast Rust + Python sequence indexing, i
     Ok(())
 }
 
+fn build_demo_provenance(pr: &PullRequest) -> AuthorProvenance {
+    let (closed_unmerged, age_days, discussed, cross_7d, merge_rate) = match pr.number {
+        201 | 202 | 203 | 208 | 211 => (0, Some(980), !pr.linked_issues.is_empty(), Some(2), Some(0.88)),
+        204 => (1, Some(640), true, Some(3), Some(0.75)),
+        205 => (2, Some(18), false, Some(14), Some(0.14)),
+        206 => (1, Some(22), false, Some(11), Some(0.18)),
+        207 => (3, Some(12), false, Some(19), Some(0.08)),
+        209 => (2, Some(26), false, Some(16), Some(0.12)),
+        210 => (0, Some(410), false, Some(2), Some(0.50)),
+        212 => (0, Some(520), true, Some(1), Some(1.0)),
+        214 => (1, Some(34), false, Some(12), Some(0.17)),
+        _ => (0, Some(365), !pr.linked_issues.is_empty(), Some(1), Some(0.80)),
+    };
+    github::build_provenance_signals(AuthorProvenance {
+        login: pr.author.clone(),
+        association: pr.author_association.clone(),
+        repo_merged_prs: pr.author_merged_prs,
+        repo_closed_unmerged_prs: closed_unmerged,
+        account_age_days: age_days,
+        participated_in_linked_issue: discussed,
+        recent_cross_repo_prs_7d: cross_7d,
+        cross_repo_merge_rate: merge_rate,
+        signals: vec![],
+    })
+}
+
 fn build_demo_prs(now: &str) -> Vec<PullRequest> {
     vec![
         // 1. FAST-TRACK SAFE: Clean citation & CLI help typo fix
@@ -452,7 +545,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 1,
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/201".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },
@@ -496,7 +593,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 1,
             comments_count: 1,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/202".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },
@@ -540,7 +641,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 1,
             comments_count: 2,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/203".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },
@@ -591,7 +696,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 4,
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/209".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },
@@ -626,7 +735,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 1,
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/210".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },
@@ -677,7 +790,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 3,
             comments_count: 1,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/204".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },
@@ -721,7 +838,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 1,
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/205".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },
@@ -765,7 +886,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 1,
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/206".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },
@@ -823,7 +948,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 2,
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/207".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },
@@ -874,7 +1003,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 7,
             comments_count: 4,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/208".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },
@@ -918,7 +1051,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 3,
             comments_count: 5,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/211".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },
@@ -962,7 +1099,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 1,
             comments_count: 1,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/212".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },
@@ -1006,7 +1147,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 1,
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/213".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },
@@ -1041,7 +1186,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 1,
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/214".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },
@@ -1076,7 +1225,11 @@ fn build_demo_prs(now: &str) -> Vec<PullRequest> {
             commits_count: 2,
             comments_count: 0,
             html_url: "https://github.com/bioflow-rs/kmerkit/pull/215".into(),
+            author_provenance: AuthorProvenance::default(),
             static_flags: vec![],
+            github_check_status: None,
+            github_check_url: None,
+            synced_labels: vec![],
             created_at: now.into(),
             updated_at: now.into(),
         },

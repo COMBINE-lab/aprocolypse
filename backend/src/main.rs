@@ -7,6 +7,8 @@ mod providers;
 mod routes;
 mod rule_packs;
 mod scanner;
+mod validation_runner;
+mod worktree;
 
 use anyhow::Result;
 use axum::Router;
@@ -93,6 +95,9 @@ enum Commands {
         repo: String,
         #[arg(long, default_value_t = 30)]
         max_prs: usize,
+        /// Optional path to a local git clone for read-only worktree triage & local validation hooks
+        #[arg(long)]
+        local_path: Option<String>,
     },
 }
 
@@ -114,12 +119,16 @@ async fn main() -> Result<()> {
         port: 8787,
         static_dir: None,
     }) {
-        Commands::Sync { repo, max_prs } => {
+        Commands::Sync {
+            repo,
+            max_prs,
+            local_path,
+        } => {
             let (owner, name) = repo
                 .split_once('/')
                 .ok_or_else(|| anyhow::anyhow!("Repo must be in owner/name format"))?;
             let (synced_repo, count) =
-                github::sync_github_repository(&pool, owner, name, max_prs).await?;
+                github::sync_github_repository(&pool, owner, name, max_prs, local_path).await?;
             println!(
                 "Synced {} open PR(s) for {} (id={})",
                 count, synced_repo.full_name, synced_repo.id

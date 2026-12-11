@@ -6,9 +6,25 @@ use sqlx::{
 use std::str::FromStr;
 
 use crate::models::{
-    PrFileDiff, PrRelationship, ProviderConfig, PullRequest, ReplyDraft, Repository, RuleEvaluation,
-    StaticFlag, TriageRun, ValidationGate, ValidationProfile,
+    AuthorProvenance, PrFileDiff, PrRelationship, ProviderConfig, PullRequest, ReplyDraft,
+    Repository, RuleEvaluation, StaticFlag, TriageRun, ValidationGate, ValidationMetrics,
+    ValidationProfile,
 };
+
+async fn ensure_column(pool: &SqlitePool, table: &str, col: &str, def: &str) -> Result<()> {
+    let rows = sqlx::query(&format!("PRAGMA table_info({table})"))
+        .fetch_all(pool)
+        .await?;
+    let exists = rows
+        .iter()
+        .any(|r| r.get::<String, _>("name").eq_ignore_ascii_case(col));
+    if !exists {
+        sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {col} {def}"))
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
 
 pub async fn init_db(db_path: &str) -> Result<SqlitePool> {
     if let Some(parent) = std::path::Path::new(db_path).parent()
@@ -32,13 +48,31 @@ pub async fn init_db(db_path: &str) -> Result<SqlitePool> {
     sqlx::raw_sql(include_str!("../migrations/0001_init.sql"))
         .execute(&pool)
         .await?;
+
+    // Idempotent v0.2/v0.3 column upgrades so existing local DBs migrate smoothly
+    ensure_column(&pool, "repositories", "rules_lock_json", "TEXT NOT NULL DEFAULT ''").await?;
+    ensure_column(&pool, "pull_requests", "author_provenance_json", "TEXT NOT NULL DEFAULT '{}'").await?;
+    ensure_column(&pool, "pull_requests", "github_check_status", "TEXT").await?;
+    ensure_column(&pool, "pull_requests", "github_check_url", "TEXT").await?;
+    ensure_column(&pool, "pull_requests", "synced_labels_json", "TEXT NOT NULL DEFAULT '[]'").await?;
+    ensure_column(&pool, "triage_runs", "used_worktree", "INTEGER NOT NULL DEFAULT 0").await?;
+    ensure_column(&pool, "validation_gates", "runner_kind", "TEXT NOT NULL DEFAULT 'none'").await?;
+    ensure_column(&pool, "validation_gates", "runner_command", "TEXT NOT NULL DEFAULT ''").await?;
+    ensure_column(&pool, "validation_gates", "runner_workflow", "TEXT NOT NULL DEFAULT ''").await?;
+    ensure_column(&pool, "validation_gates", "last_run_at", "TEXT").await?;
+    ensure_column(&pool, "validation_gates", "last_run_exit_code", "INTEGER").await?;
+    ensure_column(&pool, "validation_gates", "last_run_output", "TEXT NOT NULL DEFAULT ''").await?;
+    ensure_column(&pool, "validation_gates", "metrics_json", "TEXT NOT NULL DEFAULT '{}'").await?;
+    ensure_column(&pool, "custom_rule_packs", "resolved_commit", "TEXT").await?;
+    ensure_column(&pool, "custom_rule_packs", "source_url", "TEXT").await?;
+
     Ok(pool)
 }
 
 pub async fn list_repositories(pool: &SqlitePool) -> Result<Vec<Repository>> {
     let rows = sqlx::query(
         "SELECT id, owner, name, full_name, description, source, default_branch, local_path,
-                contributing_md, rules_config_yaml, synced_at, created_at
+                contributing_md, rules_config_yaml, rules_lock_json, synced_at, created_at
          FROM repositories
          ORDER BY CASE WHEN source = 'demo' THEN 0 ELSE 1 END, created_at DESC",
     )
@@ -51,7 +85,7 @@ pub async fn list_repositories(pool: &SqlitePool) -> Result<Vec<Repository>> {
 pub async fn get_repository(pool: &SqlitePool, repo_id: &str) -> Result<Option<Repository>> {
     let row = sqlx::query(
         "SELECT id, owner, name, full_name, description, source, default_branch, local_path,
-                contributing_md, rules_config_yaml, synced_at, created_at
+                contributing_md, rules_config_yaml, rules_lock_json, synced_at, created_at
          FROM repositories WHERE id = ?",
     )
     .bind(repo_id)
@@ -73,6 +107,7 @@ fn row_to_repo(r: sqlx::sqlite::SqliteRow) -> Repository {
         local_path: r.get("local_path"),
         contributing_md: r.get("contributing_md"),
         rules_config_yaml: r.get("rules_config_yaml"),
+        rules_lock_json: r.get("rules_lock_json"),
         synced_at: r.get("synced_at"),
         created_at: r.get("created_at"),
     }
@@ -82,14 +117,15 @@ pub async fn upsert_repository(pool: &SqlitePool, repo: &Repository) -> Result<(
     sqlx::query(
         "INSERT INTO repositories (
             id, owner, name, full_name, description, source, default_branch, local_path,
-            contributing_md, rules_config_yaml, synced_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            contributing_md, rules_config_yaml, rules_lock_json, synced_at, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(full_name) DO UPDATE SET
             description = excluded.description,
             default_branch = excluded.default_branch,
             local_path = COALESCE(excluded.local_path, repositories.local_path),
             contributing_md = CASE WHEN excluded.contributing_md != '' THEN excluded.contributing_md ELSE repositories.contributing_md END,
             rules_config_yaml = CASE WHEN excluded.rules_config_yaml != '' THEN excluded.rules_config_yaml ELSE repositories.rules_config_yaml END,
+            rules_lock_json = CASE WHEN excluded.rules_lock_json != '' THEN excluded.rules_lock_json ELSE repositories.rules_lock_json END,
             synced_at = excluded.synced_at",
     )
     .bind(&repo.id)
@@ -102,6 +138,7 @@ pub async fn upsert_repository(pool: &SqlitePool, repo: &Repository) -> Result<(
     .bind(&repo.local_path)
     .bind(&repo.contributing_md)
     .bind(&repo.rules_config_yaml)
+    .bind(&repo.rules_lock_json)
     .bind(&repo.synced_at)
     .bind(&repo.created_at)
     .execute(pool)
@@ -109,9 +146,28 @@ pub async fn upsert_repository(pool: &SqlitePool, repo: &Repository) -> Result<(
     Ok(())
 }
 
-pub async fn update_repo_rules_yaml(pool: &SqlitePool, repo_id: &str, yaml: &str) -> Result<()> {
-    sqlx::query("UPDATE repositories SET rules_config_yaml = ? WHERE id = ?")
+pub async fn update_repo_local_path(
+    pool: &SqlitePool,
+    repo_id: &str,
+    local_path: Option<&str>,
+) -> Result<()> {
+    sqlx::query("UPDATE repositories SET local_path = ? WHERE id = ?")
+        .bind(local_path)
+        .bind(repo_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn update_repo_rules_yaml(
+    pool: &SqlitePool,
+    repo_id: &str,
+    yaml: &str,
+    lock_json: &str,
+) -> Result<()> {
+    sqlx::query("UPDATE repositories SET rules_config_yaml = ?, rules_lock_json = ? WHERE id = ?")
         .bind(yaml)
+        .bind(lock_json)
         .bind(repo_id)
         .execute(pool)
         .await?;
@@ -145,6 +201,8 @@ fn row_to_pr(r: sqlx::sqlite::SqliteRow) -> PullRequest {
     let issues_str: String = r.get("linked_issues_json");
     let labels_str: String = r.get("labels_json");
     let flags_str: String = r.get("static_flags_json");
+    let prov_str: String = r.get("author_provenance_json");
+    let synced_labels_str: String = r.get("synced_labels_json");
     let is_draft_int: i64 = r.get("is_draft");
     PullRequest {
         id: r.get("id"),
@@ -155,6 +213,7 @@ fn row_to_pr(r: sqlx::sqlite::SqliteRow) -> PullRequest {
         author: r.get("author"),
         author_association: r.get("author_association"),
         author_merged_prs: r.get("author_merged_prs"),
+        author_provenance: serde_json::from_str::<AuthorProvenance>(&prov_str).unwrap_or_default(),
         state: r.get("state"),
         is_draft: is_draft_int != 0,
         head_sha: r.get("head_sha"),
@@ -171,6 +230,9 @@ fn row_to_pr(r: sqlx::sqlite::SqliteRow) -> PullRequest {
         comments_count: r.get("comments_count"),
         html_url: r.get("html_url"),
         static_flags: serde_json::from_str::<Vec<StaticFlag>>(&flags_str).unwrap_or_default(),
+        github_check_status: r.get("github_check_status"),
+        github_check_url: r.get("github_check_url"),
+        synced_labels: serde_json::from_str::<Vec<String>>(&synced_labels_str).unwrap_or_default(),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
     }
@@ -180,13 +242,15 @@ pub async fn upsert_pull_request(pool: &SqlitePool, pr: &PullRequest) -> Result<
     sqlx::query(
         "INSERT INTO pull_requests (
             id, repo_id, number, title, body, author, author_association, author_merged_prs,
-            state, is_draft, head_sha, head_ref, base_branch, ci_status, additions, deletions,
-            changed_files_count, files_json, linked_issues_json, labels_json, commits_count,
-            comments_count, html_url, static_flags_json, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            author_provenance_json, state, is_draft, head_sha, head_ref, base_branch, ci_status,
+            additions, deletions, changed_files_count, files_json, linked_issues_json, labels_json,
+            commits_count, comments_count, html_url, static_flags_json, github_check_status,
+            github_check_url, synced_labels_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(repo_id, number) DO UPDATE SET
             title = excluded.title,
             body = excluded.body,
+            author_provenance_json = excluded.author_provenance_json,
             state = excluded.state,
             is_draft = excluded.is_draft,
             head_sha = excluded.head_sha,
@@ -211,6 +275,7 @@ pub async fn upsert_pull_request(pool: &SqlitePool, pr: &PullRequest) -> Result<
     .bind(&pr.author)
     .bind(&pr.author_association)
     .bind(pr.author_merged_prs)
+    .bind(serde_json::to_string(&pr.author_provenance)?)
     .bind(&pr.state)
     .bind(if pr.is_draft { 1 } else { 0 })
     .bind(&pr.head_sha)
@@ -227,6 +292,9 @@ pub async fn upsert_pull_request(pool: &SqlitePool, pr: &PullRequest) -> Result<
     .bind(pr.comments_count)
     .bind(&pr.html_url)
     .bind(serde_json::to_string(&pr.static_flags)?)
+    .bind(&pr.github_check_status)
+    .bind(&pr.github_check_url)
+    .bind(serde_json::to_string(&pr.synced_labels)?)
     .bind(&pr.created_at)
     .bind(&pr.updated_at)
     .execute(pool)
@@ -242,6 +310,29 @@ pub async fn update_pr_state(pool: &SqlitePool, pr_id: &str, state: &str) -> Res
         .bind(pr_id)
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+pub async fn update_pr_github_sync(
+    pool: &SqlitePool,
+    pr_id: &str,
+    check_status: &str,
+    check_url: &str,
+    synced_labels: &[String],
+) -> Result<()> {
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "UPDATE pull_requests
+         SET github_check_status = ?, github_check_url = ?, synced_labels_json = ?, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(check_status)
+    .bind(check_url)
+    .bind(serde_json::to_string(synced_labels)?)
+    .bind(&now)
+    .bind(pr_id)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -339,8 +430,8 @@ pub async fn insert_triage_run(pool: &SqlitePool, run: &TriageRun) -> Result<()>
             id, pr_id, head_sha, provider_id, provider_kind, model_or_cli,
             category, confidence, risk_score, summary, key_concerns_json,
             scientific_flags_json, rule_evaluations_json, suggested_questions_json,
-            suggested_gate_profiles_json, delta_summary, raw_output, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            suggested_gate_profiles_json, delta_summary, used_worktree, raw_output, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&run.id)
     .bind(&run.pr_id)
@@ -358,6 +449,7 @@ pub async fn insert_triage_run(pool: &SqlitePool, run: &TriageRun) -> Result<()>
     .bind(serde_json::to_string(&run.suggested_questions)?)
     .bind(serde_json::to_string(&run.suggested_gate_profiles)?)
     .bind(&run.delta_summary)
+    .bind(if run.used_worktree { 1 } else { 0 })
     .bind(&run.raw_output)
     .bind(&run.created_at)
     .execute(pool)
@@ -391,6 +483,7 @@ fn row_to_triage(r: sqlx::sqlite::SqliteRow) -> TriageRun {
     let evals: String = r.get("rule_evaluations_json");
     let questions: String = r.get("suggested_questions_json");
     let gates: String = r.get("suggested_gate_profiles_json");
+    let wt: i64 = r.get("used_worktree");
     TriageRun {
         id: r.get("id"),
         pr_id: r.get("pr_id"),
@@ -408,6 +501,7 @@ fn row_to_triage(r: sqlx::sqlite::SqliteRow) -> TriageRun {
         suggested_questions: serde_json::from_str(&questions).unwrap_or_default(),
         suggested_gate_profiles: serde_json::from_str(&gates).unwrap_or_default(),
         delta_summary: r.get("delta_summary"),
+        used_worktree: wt != 0,
         raw_output: r.get("raw_output"),
         created_at: r.get("created_at"),
     }
@@ -483,7 +577,16 @@ pub async fn list_validation_gates_for_pr(
     Ok(rows.into_iter().map(row_to_gate).collect())
 }
 
+pub async fn get_validation_gate(pool: &SqlitePool, gate_id: &str) -> Result<Option<ValidationGate>> {
+    let row = sqlx::query("SELECT * FROM validation_gates WHERE id = ?")
+        .bind(gate_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(row_to_gate))
+}
+
 fn row_to_gate(r: sqlx::sqlite::SqliteRow) -> ValidationGate {
+    let metrics_str: String = r.get("metrics_json");
     ValidationGate {
         id: r.get("id"),
         pr_id: r.get("pr_id"),
@@ -498,6 +601,13 @@ fn row_to_gate(r: sqlx::sqlite::SqliteRow) -> ValidationGate {
         assignee: r.get("assignee"),
         evidence_note: r.get("evidence_note"),
         synced_to_github: r.get::<i64, _>("synced_to_github") != 0,
+        runner_kind: r.get("runner_kind"),
+        runner_command: r.get("runner_command"),
+        runner_workflow: r.get("runner_workflow"),
+        last_run_at: r.get("last_run_at"),
+        last_run_exit_code: r.get("last_run_exit_code"),
+        last_run_output: r.get("last_run_output"),
+        metrics: serde_json::from_str::<ValidationMetrics>(&metrics_str).unwrap_or_default(),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
     }
@@ -508,8 +618,10 @@ pub async fn upsert_validation_gate(pool: &SqlitePool, g: &ValidationGate) -> Re
         "INSERT INTO validation_gates (
             id, pr_id, profile_key, title, gate_type, status, dataset_name,
             dataset_uri, dataset_checksum, acceptance_criteria, assignee,
-            evidence_note, synced_to_github, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            evidence_note, synced_to_github, runner_kind, runner_command,
+            runner_workflow, last_run_at, last_run_exit_code, last_run_output,
+            metrics_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             gate_type = excluded.gate_type,
@@ -521,6 +633,13 @@ pub async fn upsert_validation_gate(pool: &SqlitePool, g: &ValidationGate) -> Re
             assignee = excluded.assignee,
             evidence_note = excluded.evidence_note,
             synced_to_github = excluded.synced_to_github,
+            runner_kind = excluded.runner_kind,
+            runner_command = excluded.runner_command,
+            runner_workflow = excluded.runner_workflow,
+            last_run_at = excluded.last_run_at,
+            last_run_exit_code = excluded.last_run_exit_code,
+            last_run_output = excluded.last_run_output,
+            metrics_json = excluded.metrics_json,
             updated_at = excluded.updated_at",
     )
     .bind(&g.id)
@@ -536,6 +655,13 @@ pub async fn upsert_validation_gate(pool: &SqlitePool, g: &ValidationGate) -> Re
     .bind(&g.assignee)
     .bind(&g.evidence_note)
     .bind(if g.synced_to_github { 1 } else { 0 })
+    .bind(&g.runner_kind)
+    .bind(&g.runner_command)
+    .bind(&g.runner_workflow)
+    .bind(&g.last_run_at)
+    .bind(g.last_run_exit_code)
+    .bind(&g.last_run_output)
+    .bind(serde_json::to_string(&g.metrics)?)
     .bind(&g.created_at)
     .bind(&g.updated_at)
     .execute(pool)
@@ -709,24 +835,34 @@ pub async fn set_setting(pool: &SqlitePool, key: &str, value: &str) -> Result<()
     Ok(())
 }
 
-pub async fn list_custom_rule_packs(pool: &SqlitePool) -> Result<Vec<(String, String, String)>> {
+pub struct StoredCustomPack {
+    pub pack_ref: String,
+    pub yaml_content: String,
+    pub content_hash: String,
+    pub resolved_commit: Option<String>,
+    pub source_url: Option<String>,
+}
+
+pub async fn list_custom_rule_packs(pool: &SqlitePool) -> Result<Vec<StoredCustomPack>> {
     let rows = sqlx::query(
-        "SELECT pack_ref, yaml_content, content_hash FROM custom_rule_packs ORDER BY pack_ref ASC",
+        "SELECT pack_ref, yaml_content, content_hash, resolved_commit, source_url
+         FROM custom_rule_packs ORDER BY pack_ref ASC",
     )
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|r| {
-            (
-                r.get::<String, _>("pack_ref"),
-                r.get::<String, _>("yaml_content"),
-                r.get::<String, _>("content_hash"),
-            )
+        .map(|r| StoredCustomPack {
+            pack_ref: r.get("pack_ref"),
+            yaml_content: r.get("yaml_content"),
+            content_hash: r.get("content_hash"),
+            resolved_commit: r.get("resolved_commit"),
+            source_url: r.get("source_url"),
         })
         .collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn upsert_custom_rule_pack(
     pool: &SqlitePool,
     pack_ref: &str,
@@ -736,13 +872,16 @@ pub async fn upsert_custom_rule_pack(
     source_kind: &str,
     content_hash: &str,
     yaml_content: &str,
+    resolved_commit: Option<&str>,
+    source_url: Option<&str>,
 ) -> Result<()> {
     let now = chrono::Utc::now().to_rfc3339();
     let id = uuid::Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO custom_rule_packs (
-            id, pack_ref, name, description, version, source_kind, content_hash, yaml_content, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            id, pack_ref, name, description, version, source_kind, content_hash,
+            yaml_content, resolved_commit, source_url, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(pack_ref) DO UPDATE SET
             name = excluded.name,
             description = excluded.description,
@@ -750,6 +889,8 @@ pub async fn upsert_custom_rule_pack(
             source_kind = excluded.source_kind,
             content_hash = excluded.content_hash,
             yaml_content = excluded.yaml_content,
+            resolved_commit = excluded.resolved_commit,
+            source_url = excluded.source_url,
             updated_at = excluded.updated_at",
     )
     .bind(&id)
@@ -760,6 +901,8 @@ pub async fn upsert_custom_rule_pack(
     .bind(source_kind)
     .bind(content_hash)
     .bind(yaml_content)
+    .bind(resolved_commit)
+    .bind(source_url)
     .bind(&now)
     .bind(&now)
     .execute(pool)

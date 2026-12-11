@@ -4,11 +4,13 @@ pub mod heuristic;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 use crate::models::{
     PrRelationship, ProviderConfig, PullRequest, Repository, ResolvedRuleset, RuleConflict,
     RuleEvaluation, TriageCategory, TriageRun, ValidationGate,
 };
+use crate::worktree::TempWorktree;
 
 pub struct TriageContext {
     pub repo: Repository,
@@ -145,6 +147,8 @@ fn extract_json_block(raw: &str) -> &str {
 }
 
 pub async fn run_triage(provider: &ProviderConfig, ctx: &TriageContext) -> Result<TriageRun> {
+    let mut used_worktree = false;
+
     let (parsed, raw_output, model_label) = match provider.kind.as_str() {
         "demo_heuristic" => {
             let out = heuristic::heuristic_triage(ctx);
@@ -152,8 +156,25 @@ pub async fn run_triage(provider: &ProviderConfig, ctx: &TriageContext) -> Resul
             (out, raw, "heuristic-bio-v1".to_string())
         }
         "cli_codex" | "cli_claude" | "cli_gemini" => {
-            let prompt = format!("{SYSTEM_TRIAGE_PROMPT}\n\n{}", build_triage_prompt(ctx));
-            let raw = cli_runner::run_cli_prompt(provider, &prompt).await?;
+            // If the repo has a local git checkout configured, check out the PR head into a
+            // temporary read-only worktree so the CLI agent can inspect surrounding call sites.
+            let maybe_wt = match ctx.repo.local_path.as_deref() {
+                Some(lp) if !lp.trim().is_empty() => {
+                    TempWorktree::checkout_pr_readonly(lp, ctx.pr.number, &ctx.pr.head_sha)
+                        .await
+                        .ok()
+                }
+                _ => None,
+            };
+            let wt_note = if maybe_wt.is_some() {
+                used_worktree = true;
+                "\nNOTE: You are running inside a read-only detached git worktree checked out at this PR's head commit. You may inspect surrounding source files and test suites before returning your JSON verdict.\n"
+            } else {
+                ""
+            };
+            let prompt = format!("{SYSTEM_TRIAGE_PROMPT}{wt_note}\n{}", build_triage_prompt(ctx));
+            let wt_path: Option<&Path> = maybe_wt.as_ref().map(|w| w.path());
+            let raw = cli_runner::run_cli_prompt(provider, &prompt, wt_path).await?;
             let json_slice = extract_json_block(&raw);
             let out: TriageJsonOutput = serde_json::from_str(json_slice)
                 .with_context(|| format!("failed to parse JSON from CLI agent output: {raw}"))?;
@@ -193,6 +214,7 @@ pub async fn run_triage(provider: &ProviderConfig, ctx: &TriageContext) -> Resul
         suggested_questions: parsed.suggested_questions,
         suggested_gate_profiles: parsed.suggested_gate_profiles,
         delta_summary: parsed.delta_summary,
+        used_worktree,
         raw_output,
         created_at: chrono::Utc::now().to_rfc3339(),
     })
@@ -253,7 +275,9 @@ Write ONLY the Markdown comment body—no preamble, no robotic clichés, cite ex
     );
 
     let body = match provider.kind.as_str() {
-        "cli_codex" | "cli_claude" | "cli_gemini" => cli_runner::run_cli_prompt(provider, &prompt).await?,
+        "cli_codex" | "cli_claude" | "cli_gemini" => {
+            cli_runner::run_cli_prompt(provider, &prompt, None).await?
+        }
         _ => {
             api_runner::run_api_prompt(
                 provider,
@@ -296,7 +320,9 @@ Return ONLY a JSON array of objects (empty array [] if none):
     );
 
     let raw = match provider.kind.as_str() {
-        "cli_codex" | "cli_claude" | "cli_gemini" => cli_runner::run_cli_prompt(provider, &prompt).await?,
+        "cli_codex" | "cli_claude" | "cli_gemini" => {
+            cli_runner::run_cli_prompt(provider, &prompt, None).await?
+        }
         _ => {
             api_runner::run_api_prompt(
                 provider,
@@ -326,6 +352,7 @@ pub async fn test_provider(provider: &ProviderConfig) -> Result<String> {
             let reply = cli_runner::run_cli_prompt(
                 provider,
                 "Reply with exactly: APROCOLYPSE_OK",
+                None,
             )
             .await?;
             Ok(format!("CLI agent responded: {}", reply.lines().next().unwrap_or(&reply)))

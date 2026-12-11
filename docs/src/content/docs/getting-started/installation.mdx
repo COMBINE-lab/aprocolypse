@@ -1,0 +1,59 @@
+---
+title: Installation
+description: Build and run aPRocolypse locally as a single binary or in development mode.
+---
+
+`aPRocolypse` runs locally on macOS or Linux and stores state in a single SQLite file (`aprocolypse.db`). No hosted backend or third-party GitHub App installation is required.
+
+## Prerequisites
+
+- **Rust toolchain** (`rustc` and `cargo`, edition 2024; tested with Rust 1.95)
+- **Node.js 20+** (only needed when compiling the React/TypeScript frontend bundle)
+- **Optional GitHub auth:** `gh auth login` (auto-detected via `gh auth token`), a `GITHUB_TOKEN` environment variable, or a Personal Access Token saved in the local Settings view
+- **Optional AI accounts:** installed `codex`, `claude`, or `gemini` CLIs (using personal subscriptions), or API keys for Anthropic, OpenAI, Google Gemini, or a local Ollama server
+
+## Single-binary build (recommended)
+
+Compile the frontend once, then build the Rust binary with `--features embed-ui`. The compiled HTML, CSS, and JavaScript assets are embedded inside the binary via `rust-embed`.
+
+```bash
+git clone https://github.com/COMBINE-lab/aprocolypse.git
+cd aprocolypse
+
+# 1. Build the frontend bundle
+cd frontend
+npm install
+npm run build
+
+# 2. Build the Rust server with the UI embedded
+cd ../backend
+cargo build --release --features embed-ui
+
+# 3. Launch the local dashboard
+./target/release/aprocolypse serve --port 8787
+```
+
+Open `http://127.0.0.1:8787` in your browser. Pass `--db /path/to/aprocolypse.db` to store the SQLite database in a custom location.
+
+## Development mode
+
+When editing frontend components or backend routes, run the Axum API server and Vite dev server side by side so UI changes hot-reload immediately:
+
+```bash
+# Terminal 1: Rust backend on :8787
+cd backend
+cargo run -- serve --port 8787
+
+# Terminal 2: Vite frontend on :5173 (proxies /api/* to :8787)
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://127.0.0.1:5173`.
+
+## Verifying local GitHub and CLI detection
+
+Open the **Providers** tab in the dashboard to confirm:
+1. Whether `aPRocolypse` found your GitHub credentials (`gh_cli`, `env_token`, or `saved_pat`).
+2. Which local CLI coding agents (`codex`, `claude`, `gemini`) were detected on your `PATH`. Click **Test** on any provider card to send a one-line readiness check before running batch triage.

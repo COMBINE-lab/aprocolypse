@@ -1,0 +1,71 @@
+---
+title: aPRocolypse
+description: Local-first pull request triage for maintainers of open-source scientific software.
+template: splash
+hero:
+  tagline: Local-first pull request triage for scientific open-source software, with AST diff checks, composable rule packs, reference dataset gates, and personal CLI agent integration.
+  actions:
+    - text: Get started
+      link: /aprocolypse/getting-started/installation/
+      icon: right-arrow
+    - text: Composable rules
+      link: /aprocolypse/guides/composable-rules/
+      icon: open-book
+      variant: secondary
+    - text: View on GitHub
+      link: https://github.com/COMBINE-lab/aprocolypse
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+<img src="/aprocolypse/logo-banner.png" alt="aPRocolypse banner" class="apro-banner" />
+
+`aPRocolypse` is a local web server written in [Rust](https://www.rust-lang.org/) (`axum` + SQLite) with a React/TypeScript dashboard compiled directly into the binary. You run it on your own machine using your own GitHub credentials and AI accounts. Triage verdicts, collision graphs, validation contracts, and reply drafts stay private until you click Post or Merge.
+
+<CardGrid>
+	<Card title="Portfolio triage & collision graph" icon="random">
+		Group open PRs by shared issue references, file collisions, and overlapping intent. Compare
+		competing fixes side by side before spending review time. See
+		[Triage workflow](/aprocolypse/guides/triage-workflow/).
+	</Card>
+	<Card title="Tree-sitter AST scientific scanner" icon="magnifier">
+		Before calling any LLM, a deterministic scanner parses Rust, Python, C, C++, and R diffs to
+		flag relaxed tolerances, deleted assertions, untested 0/1-based coordinate arithmetic, and
+		silent default-parameter shifts.
+	</Card>
+	<Card title="Composable rule packs" icon="puzzle">
+		Layer built-in and shared YAML packs in <code>.aprocolypse/rules.yaml</code>, pin remote
+		packs in <code>.aprocolypse/rules.lock.json</code>, and catch structural, policy-slot, and
+		semantic contradictions. See [Composable rule packs](/aprocolypse/guides/composable-rules/).
+	</Card>
+	<Card title="Validation gates & runner hooks" icon="approve-check-circle">
+		Attach Zenodo DOIs, SRA accessions, and numeric acceptance criteria to any PR, run local
+		Cargo/Snakemake/Nextflow or GitHub Actions hooks, and mirror results to GitHub status checks.
+		See [Validation gates](/aprocolypse/guides/validation-gates/).
+	</Card>
+</CardGrid>
+
+<CardGrid>
+	<LinkCard
+		title="Installation"
+		description="Build the single binary with the UI embedded or run in dev mode."
+		href="/aprocolypse/getting-started/installation/"
+	/>
+	<LinkCard
+		title="Quickstart & demo sandbox"
+		description="Explore 15 synthetic bioinformatics PRs in bioflow-rs/kmerkit before connecting a live repo."
+		href="/aprocolypse/getting-started/quickstart/"
+	/>
+	<LinkCard
+		title="Rule pack YAML schema"
+		description="Exact syntax for rules.yaml, shareable packs, policy slots, and rules.lock.json."
+		href="/aprocolypse/reference/rules-schema/"
+	/>
+	<LinkCard
+		title="AI providers & worktrees"
+		description="Run codex, claude, or gemini CLIs in detached read-only git worktrees, or connect BYO APIs."
+		href="/aprocolypse/guides/ai-providers/"
+	/>
+</CardGrid>

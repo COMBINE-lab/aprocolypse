@@ -13,6 +13,8 @@ pub struct Repository {
     pub local_path: Option<String>,
     pub contributing_md: String,
     pub rules_config_yaml: String,
+    #[serde(default)]
+    pub rules_lock_json: String,
     pub synced_at: Option<String>,
     pub created_at: String,
 }
@@ -31,11 +33,47 @@ pub struct StaticFlag {
     pub code: String,
     pub title: String,
     pub severity: String, // "blocker" | "warn" | "info"
-    pub category: String, // "tolerance_weakening" | "coordinate_hazard" | "silent_default" | "claim_mismatch" | "ai_disclosure" | "scope_sprawl"
+    pub category: String, // "tolerance_weakening" | "coordinate_hazard" | "silent_default" | "claim_mismatch" | "ai_disclosure" | "scope_sprawl" | "parser_panic"
     pub file: Option<String>,
     pub line: Option<i64>,
     pub evidence: String,
     pub rule_hint: Option<String>,
+    #[serde(default = "default_analysis_source")]
+    pub analysis_source: String, // "ast:rust" | "ast:python" | "ast:c" | "ast:cpp" | "ast:r" | "heuristic"
+}
+
+fn default_analysis_source() -> String {
+    "heuristic".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProvenanceSignal {
+    pub code: String,
+    pub label: String,
+    pub level: String, // "positive" | "neutral" | "caution"
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AuthorProvenance {
+    #[serde(default)]
+    pub login: String,
+    #[serde(default)]
+    pub association: String,
+    #[serde(default)]
+    pub repo_merged_prs: i64,
+    #[serde(default)]
+    pub repo_closed_unmerged_prs: i64,
+    #[serde(default)]
+    pub account_age_days: Option<i64>,
+    #[serde(default)]
+    pub participated_in_linked_issue: bool,
+    #[serde(default)]
+    pub recent_cross_repo_prs_7d: Option<i64>,
+    #[serde(default)]
+    pub cross_repo_merge_rate: Option<f64>,
+    #[serde(default)]
+    pub signals: Vec<ProvenanceSignal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,6 +86,8 @@ pub struct PullRequest {
     pub author: String,
     pub author_association: String,
     pub author_merged_prs: i64,
+    #[serde(default)]
+    pub author_provenance: AuthorProvenance,
     pub state: String, // "open" | "merged" | "closed"
     pub is_draft: bool,
     pub head_sha: String,
@@ -64,6 +104,12 @@ pub struct PullRequest {
     pub comments_count: i64,
     pub html_url: String,
     pub static_flags: Vec<StaticFlag>,
+    #[serde(default)]
+    pub github_check_status: Option<String>, // "success" | "pending" | "failure"
+    #[serde(default)]
+    pub github_check_url: Option<String>,
+    #[serde(default)]
+    pub synced_labels: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -131,6 +177,8 @@ pub struct TriageRun {
     pub suggested_questions: Vec<String>,
     pub suggested_gate_profiles: Vec<String>,
     pub delta_summary: Option<String>,
+    #[serde(default)]
+    pub used_worktree: bool,
     pub raw_output: String,
     pub created_at: String,
 }
@@ -176,6 +224,22 @@ pub struct ValidationProfile {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ValidationMetrics {
+    #[serde(default)]
+    pub runtime_sec: Option<f64>,
+    #[serde(default)]
+    pub peak_rss_mb: Option<f64>,
+    #[serde(default)]
+    pub spearman_rho: Option<f64>,
+    #[serde(default)]
+    pub f1_score: Option<f64>,
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+    #[serde(default)]
+    pub custom: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ValidationGate {
     pub id: String,
@@ -191,15 +255,33 @@ pub struct ValidationGate {
     pub assignee: String,
     pub evidence_note: String,
     pub synced_to_github: bool,
+    #[serde(default = "default_runner_none")]
+    pub runner_kind: String, // "none" | "local_command" | "github_workflow"
+    #[serde(default)]
+    pub runner_command: String,
+    #[serde(default)]
+    pub runner_workflow: String,
+    #[serde(default)]
+    pub last_run_at: Option<String>,
+    #[serde(default)]
+    pub last_run_exit_code: Option<i64>,
+    #[serde(default)]
+    pub last_run_output: String,
+    #[serde(default)]
+    pub metrics: ValidationMetrics,
     pub created_at: String,
     pub updated_at: String,
+}
+
+fn default_runner_none() -> String {
+    "none".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplyDraft {
     pub id: String,
     pub pr_id: String,
-    pub intent: String, // "request_validation" | "request_changes" | "close_duplicate" | "proof_of_understanding" | "approve_note"
+    pub intent: String,
     pub body_markdown: String,
     pub cited_rule_keys: Vec<String>,
     pub included_gate_ids: Vec<String>,
@@ -218,7 +300,7 @@ pub struct ProviderConfig {
     pub command_override: Option<String>,
     pub base_url: Option<String>,
     pub api_key_env: Option<String>,
-    pub role: String, // "fast_triage" | "deep_review" | "both"
+    pub role: String,
     pub enabled: bool,
     pub is_default: bool,
     pub created_at: String,
@@ -237,21 +319,21 @@ pub struct CliDetectionStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GithubAuthStatus {
     pub authenticated: bool,
-    pub source: String, // "gh_cli" | "env_token" | "saved_pat" | "none"
+    pub source: String,
     pub login: Option<String>,
     pub note: String,
 }
 
-// ---------- Composable Rule Packs & Conflict Detection ----------
+// ---------- Composable Rule Packs, Lockfiles & Conflict Detection ----------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuleDefinition {
-    pub id: String, // namespaced e.g. "bio/coordinate-bounds"
+    pub id: String,
     pub title: String,
     pub description: String,
-    pub severity: String,   // "blocker" | "warn" | "info"
-    pub category: String,   // "scientific_integrity" | "bioinformatics" | "testing" | "ai_disclosure" | "intake"
-    pub check_type: String, // "deterministic" | "llm" | "hybrid"
+    pub severity: String,
+    pub category: String,
+    pub check_type: String,
     #[serde(default)]
     pub path_globs: Vec<String>,
     #[serde(default)]
@@ -274,7 +356,7 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RulePack {
-    pub pack_ref: String, // e.g. "builtin:bioinformatics"
+    pub pack_ref: String,
     pub name: String,
     pub version: String,
     pub description: String,
@@ -288,6 +370,10 @@ pub struct RulePack {
     pub is_builtin: bool,
     #[serde(default)]
     pub content_hash: String,
+    #[serde(default)]
+    pub resolved_commit: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -337,8 +423,8 @@ pub struct ResolvedRule {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuleConflict {
     pub id: String,
-    pub layer: String,    // "structural" | "policy_slot" | "semantic"
-    pub severity: String, // "error" | "warn"
+    pub layer: String,
+    pub severity: String,
     pub title: String,
     pub detail: String,
     pub rule_ids: Vec<String>,
@@ -348,12 +434,32 @@ pub struct RuleConflict {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LockedPackEntry {
+    pub pack_ref: String,
+    pub source_kind: String, // "builtin" | "github" | "url" | "local"
+    pub version: String,
+    pub resolved_commit: Option<String>,
+    pub source_url: Option<String>,
+    pub sha256: String,
+    pub rule_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RulesLockfile {
+    pub schema_version: String,
+    pub generated_at: String,
+    pub ruleset_hash: String,
+    pub packs: Vec<LockedPackEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedRuleset {
     pub config: RepoRulesConfig,
     pub active_packs: Vec<RulePackSummary>,
     pub rules: Vec<ResolvedRule>,
     pub conflicts: Vec<RuleConflict>,
     pub lock_hash: String,
+    pub lockfile: RulesLockfile,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -366,6 +472,8 @@ pub struct RulePackSummary {
     pub rule_count: usize,
     pub is_builtin: bool,
     pub content_hash: String,
+    #[serde(default)]
+    pub resolved_commit: Option<String>,
 }
 
 // ---------- Enriched API Response Shapes ----------
@@ -414,7 +522,7 @@ pub struct TriageProgressEvent {
     pub job_id: String,
     pub pr_id: String,
     pub pr_number: i64,
-    pub stage: String, // "queued" | "scanning" | "running_ai" | "saving" | "completed" | "failed"
+    pub stage: String,
     pub message: String,
     pub progress_pct: u8,
 }
