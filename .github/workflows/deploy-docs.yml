@@ -1,7 +1,7 @@
 name: Deploy docs
 
 # Build the Astro + Starlight site in docs/ and publish it to the `gh-pages` branch
-# (served at https://combine-lab.github.io/aprocolypse/).
+# (served at https://combine-lab.github.io/aprocalypse/).
 on:
   push:
     branches:

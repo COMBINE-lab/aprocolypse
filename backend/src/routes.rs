@@ -138,7 +138,7 @@ pub fn api_router(state: Arc<AppState>) -> Router {
 }
 
 async fn health() -> Json<serde_json::Value> {
-    Json(json!({ "status": "ok", "service": "aPRocolypse", "version": "0.1.0" }))
+    Json(json!({ "status": "ok", "service": "aPRocalypse", "version": "0.1.0" }))
 }
 
 async fn detect_clis() -> ApiResult<serde_json::Value> {
@@ -1494,7 +1494,7 @@ mod tests {
     #[tokio::test]
     async fn end_to_end_demo_seed_triage_collisions_and_rules() {
         let tmp = std::env::temp_dir().join(format!(
-            "aprocolypse_test_{}.db",
+            "aprocalypse_test_{}.db",
             uuid::Uuid::new_v4()
         ));
         let pool = db::init_db(tmp.to_str().unwrap()).await.expect("db init");
@@ -1558,7 +1558,7 @@ mod tests {
         use tower::ServiceExt;
 
         let tmp = std::env::temp_dir().join(format!(
-            "aprocolypse_http_{}.db",
+            "aprocalypse_http_{}.db",
             uuid::Uuid::new_v4()
         ));
         let pool = db::init_db(tmp.to_str().unwrap()).await.unwrap();
@@ -1713,7 +1713,7 @@ mod tests {
         assert_eq!(sync_body["check_status"], "pending");
         assert!(!sync_body["synced_labels"].as_array().unwrap().is_empty());
 
-        // 8. Export deterministic .aprocolypse/rules.lock.json
+        // 8. Export deterministic .aprocalypse/rules.lock.json
         let res_lock = app
             .clone()
             .oneshot(

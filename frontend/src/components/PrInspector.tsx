@@ -299,7 +299,7 @@ export function PrInspector({
       await loadDetail();
       onMutated();
       onNotify(
-        `${res.simulated ? 'Simulated sync' : 'Synced'} check \`aprocolypse/validation-gates\` (${res.check_status}) + ${res.synced_labels.length} label(s).`
+        `${res.simulated ? 'Simulated sync' : 'Synced'} check \`aprocalypse/validation-gates\` (${res.check_status}) + ${res.synced_labels.length} label(s).`
       );
     } catch (e: unknown) {
       onNotify(e instanceof Error ? e.message : 'GitHub status/label sync failed', true);

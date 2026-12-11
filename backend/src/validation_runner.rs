@@ -219,9 +219,9 @@ pub async fn run_validation_hook(
                     .arg("-c")
                     .arg(&gate.runner_command)
                     .current_dir(&run_dir)
-                    .env("APROCOLYPSE_PR_NUMBER", pr.number.to_string())
-                    .env("APROCOLYPSE_HEAD_SHA", &pr.head_sha)
-                    .env("APROCOLYPSE_DATASET_URI", &gate.dataset_uri)
+                    .env("APROCALYPSE_PR_NUMBER", pr.number.to_string())
+                    .env("APROCALYPSE_HEAD_SHA", &pr.head_sha)
+                    .env("APROCALYPSE_DATASET_URI", &gate.dataset_uri)
                     .output(),
             )
             .await

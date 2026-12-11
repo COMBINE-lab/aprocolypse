@@ -1,6 +1,6 @@
 name: Release
 
-# Builds precompiled single-binary aPRocolypse tarballs (with the React/TypeScript UI
+# Builds precompiled single-binary aPRocalypse tarballs (with the React/TypeScript UI
 # embedded via `--features embed-ui`) on pushed `v*` tags and attaches them to a GitHub Release.
 on:
   push:
@@ -58,11 +58,11 @@ jobs:
         shell: bash
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
-          NAME="aprocolypse-${TAG}-${{ matrix.target }}"
+          NAME="aprocalypse-${TAG}-${{ matrix.target }}"
           mkdir -p "dist/${NAME}"
-          cp backend/target/release/aprocolypse "dist/${NAME}/aprocolypse"
+          cp backend/target/release/aprocalypse "dist/${NAME}/aprocalypse"
           cp README.md LICENSE "dist/${NAME}/"
-          chmod +x "dist/${NAME}/aprocolypse"
+          chmod +x "dist/${NAME}/aprocalypse"
           tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
           if command -v sha256sum >/dev/null 2>&1; then
             (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")

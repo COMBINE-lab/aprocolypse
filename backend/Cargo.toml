@@ -1,5 +1,5 @@
 [package]
-name = "aprocolypse"
+name = "aprocalypse"
 version = "0.1.0"
 edition = "2024"
 description = "Local-first PR triage dashboard for scientific open-source maintainers"

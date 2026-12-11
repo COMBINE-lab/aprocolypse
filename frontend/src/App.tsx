@@ -91,7 +91,7 @@ export default function App() {
         setActiveRepoId(nextRepo);
       }
     } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : 'Failed to connect to aPRocolypse backend', true);
+      notify(e instanceof Error ? e.message : 'Failed to connect to aPRocalypse backend', true);
     }
   }
 
@@ -333,11 +333,11 @@ export default function App() {
           <div className="flex items-center gap-2.5 shrink-0">
             <img
               src="/logo-icon.png"
-              alt="aPRocolypse logo"
+              alt="aPRocalypse logo"
               className="w-8 h-8 rounded-lg border border-slate-700/70 shadow-sm shadow-cyan-500/20 object-cover"
             />
             <div className="leading-tight">
-              <div className="text-sm font-bold tracking-tight text-slate-100">aPRocolypse</div>
+              <div className="text-sm font-bold tracking-tight text-slate-100">aPRocalypse</div>
               <div className="text-[10px] font-mono text-cyan-400/90 whitespace-nowrap">
                 scientific PR triage
               </div>

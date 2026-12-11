@@ -3,11 +3,11 @@ title: Composable rule packs
 description: How to compose, share, lock, and conflict-check repository PR triage rules.
 ---
 
-Prose `CONTRIBUTING.md` files are still synced into agent context automatically, but prose alone is hard to enforce consistently across dozens of open PRs. `aPRocolypse` stores machine-readable triage policies in `.aprocolypse/rules.yaml`, built by composing reusable **rule packs**.
+Prose `CONTRIBUTING.md` files are still synced into agent context automatically, but prose alone is hard to enforce consistently across dozens of open PRs. `aPRocalypse` stores machine-readable triage policies in `.aprocalypse/rules.yaml`, built by composing reusable **rule packs**.
 
-<img src="/aprocolypse/screenshot-rules-studio.png" alt="Composable Rule Packs Studio" class="apro-shot" />
+<img src="/aprocalypse/screenshot-rules-studio.png" alt="Composable Rule Packs Studio" class="apro-shot" />
 
-## Basic `.aprocolypse/rules.yaml`
+## Basic `.aprocalypse/rules.yaml`
 
 A repository config declares an ordered list of packs in `extends:`, optional global `exclude_paths:`, per-rule `overrides:` or `disable:` entries, and any repo-local `rules:`.
 
@@ -17,7 +17,7 @@ version: "1"
 extends:
   - builtin:core-scientific
   - builtin:bioinformatics
-  - github:COMBINE-lab/aprocolypse/examples/rnaseq-community-pack.yaml@main
+  - github:COMBINE-lab/aprocalypse/examples/rnaseq-community-pack.yaml@main
 
 exclude_paths:
   - "target/**"
@@ -67,13 +67,13 @@ rules:
     enabled: true
 ```
 
-## Remote pack resolution and `.aprocolypse/rules.lock.json`
+## Remote pack resolution and `.aprocalypse/rules.lock.json`
 
 To use a remote pack, reference it in `extends:` using either:
 - `github:owner/repo/path/to/pack.yaml@ref` (branch, tag, or commit SHA)
 - A raw HTTPS URL (`https://...`)
 
-In **Rules & Packs → Import / Remote Pack**, paste the reference and click **Fetch & Pin Pack** (or call `POST /api/repos/{id}/rules/sync-remote`). `aPRocolypse` queries GitHub for the exact commit SHA behind `@ref`, downloads the YAML pinned to that commit, computes its SHA-256 digest, caches it in SQLite, and generates a deterministic `.aprocolypse/rules.lock.json`:
+In **Rules & Packs → Import / Remote Pack**, paste the reference and click **Fetch & Pin Pack** (or call `POST /api/repos/{id}/rules/sync-remote`). `aPRocalypse` queries GitHub for the exact commit SHA behind `@ref`, downloads the YAML pinned to that commit, computes its SHA-256 digest, caches it in SQLite, and generates a deterministic `.aprocalypse/rules.lock.json`:
 
 ```json
 {
@@ -82,11 +82,11 @@ In **Rules & Packs → Import / Remote Pack**, paste the reference and click **F
   "ruleset_hash": "9c2e8a41...",
   "packs": [
     {
-      "pack_ref": "github:COMBINE-lab/aprocolypse/examples/rnaseq-community-pack.yaml@main",
+      "pack_ref": "github:COMBINE-lab/aprocalypse/examples/rnaseq-community-pack.yaml@main",
       "source_kind": "github",
       "version": "1.0.0",
       "resolved_commit": "ef53830...",
-      "source_url": "https://github.com/COMBINE-lab/aprocolypse/blob/ef53830.../examples/rnaseq-community-pack.yaml",
+      "source_url": "https://github.com/COMBINE-lab/aprocalypse/blob/ef53830.../examples/rnaseq-community-pack.yaml",
       "sha256": "4b91d...",
       "rule_count": 2
     }
@@ -94,11 +94,11 @@ In **Rules & Packs → Import / Remote Pack**, paste the reference and click **F
 }
 ```
 
-Committing both `.aprocolypse/rules.yaml` and `.aprocolypse/rules.lock.json` ensures upstream edits to a shared pack cannot silently alter a repository's policy.
+Committing both `.aprocalypse/rules.yaml` and `.aprocalypse/rules.lock.json` ensures upstream edits to a shared pack cannot silently alter a repository's policy.
 
 ## Three-layer conflict detection
 
-Whenever you edit `.aprocolypse/rules.yaml` or compose multiple packs, the rule compiler runs three layers of conflict analysis:
+Whenever you edit `.aprocalypse/rules.yaml` or compose multiple packs, the rule compiler runs three layers of conflict analysis:
 
 ### Layer 1: Structural conflicts (deterministic)
 - **Unknown pack reference:** A pack listed in `extends:` is neither built-in nor imported/synced.

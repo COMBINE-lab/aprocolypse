@@ -43,7 +43,7 @@ pub async fn resolve_github_token(pool: &SqlitePool) -> Option<(String, String)>
 
 fn gh_client() -> Result<Client> {
     Ok(Client::builder()
-        .user_agent("aPRocolypse/0.2")
+        .user_agent("aPRocalypse/0.2")
         .timeout(Duration::from_secs(30))
         .build()?)
 }
@@ -496,7 +496,7 @@ pub async fn sync_github_repository(
         token.as_deref(),
         owner,
         name,
-        ".aprocolypse/rules.yaml",
+        ".aprocalypse/rules.yaml",
     )
     .await
     .unwrap_or_else(rule_packs::default_bioinformatics_repo_rules_yaml);
@@ -703,7 +703,7 @@ pub async fn sync_github_repository(
     Ok((repo, synced_count))
 }
 
-/// Mirrors validation gates to a GitHub commit status (`aprocolypse/validation-gates`)
+/// Mirrors validation gates to a GitHub commit status (`aprocalypse/validation-gates`)
 /// and applies structured triage/gate labels on maintainer approval.
 #[allow(clippy::too_many_arguments)]
 pub async fn sync_pr_status_and_labels(
@@ -727,9 +727,9 @@ pub async fn sync_pr_status_and_labels(
         "pending"
     };
     let description = if total == 0 {
-        "aPRocolypse: no open validation gates".to_string()
+        "aPRocalypse: no open validation gates".to_string()
     } else {
-        format!("aPRocolypse: {satisfied}/{total} validation gate(s) satisfied")
+        format!("aPRocalypse: {satisfied}/{total} validation gate(s) satisfied")
     };
 
     let mut labels_to_apply: Vec<String> = Vec::new();
@@ -758,7 +758,7 @@ pub async fn sync_pr_status_and_labels(
 
     if repo.source == "demo" {
         let url = format!(
-            "https://github.com/{}/pull/{}/checks#aprocolypse-demo",
+            "https://github.com/{}/pull/{}/checks#aprocalypse-demo",
             repo.full_name, pr.number
         );
         let applied = if sync_labels {
@@ -787,7 +787,7 @@ pub async fn sync_pr_status_and_labels(
             .header("Accept", "application/vnd.github+json")
             .json(&json!({
                 "state": check_state,
-                "context": "aprocolypse/validation-gates",
+                "context": "aprocalypse/validation-gates",
                 "description": description,
                 "target_url": pr.html_url
             }))

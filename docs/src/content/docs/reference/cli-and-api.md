@@ -6,14 +6,14 @@ description: Command-line subcommands, flags, and local REST/SSE endpoints.
 ## Command-line interface
 
 ```text
-aprocolypse [--db <PATH>] <COMMAND>
+aprocalypse [--db <PATH>] <COMMAND>
 ```
 
 | Global option | Default | Description |
 | :--- | :--- | :--- |
-| `--db <PATH>` | `aprocolypse.db` | Path to the local SQLite database file (created automatically with WAL mode). |
+| `--db <PATH>` | `aprocalypse.db` | Path to the local SQLite database file (created automatically with WAL mode). |
 
-### `aprocolypse serve`
+### `aprocalypse serve`
 
 Starts the local web server and dashboard.
 
@@ -23,12 +23,12 @@ Starts the local web server and dashboard.
 | `--port <PORT>` | `8787` | Listening port. |
 | `--static-dir <DIR>` | `../frontend/dist` | Path to built UI directory (ignored when compiled with `--features embed-ui`). |
 
-### `aprocolypse sync`
+### `aprocalypse sync`
 
-Syncs open PRs, diffs, CI statuses, `CONTRIBUTING.md`, `.aprocolypse/rules.yaml`, and contributor provenance from GitHub.
+Syncs open PRs, diffs, CI statuses, `CONTRIBUTING.md`, `.aprocalypse/rules.yaml`, and contributor provenance from GitHub.
 
 ```bash
-aprocolypse sync <owner/name> [--max-prs 30] [--local-path /path/to/clone]
+aprocalypse sync <owner/name> [--max-prs 30] [--local-path /path/to/clone]
 ```
 
 ## Local REST & SSE API
@@ -61,7 +61,7 @@ All endpoints listen on `http://127.0.0.1:8787` by default and return JSON.
 | `GET /api/events/triage` | Server-Sent Events stream (`event: triage_progress`). |
 | `POST /api/prs/{pr_id}/merge` | Guardrailed merge (`merge_method`, optional `force`). |
 | `POST /api/prs/{pr_id}/close` | Close PR on GitHub with optional comment. |
-| `POST /api/prs/{pr_id}/sync-github-status` | Mirror validation gates to `aprocolypse/validation-gates` commit status and structured labels. |
+| `POST /api/prs/{pr_id}/sync-github-status` | Mirror validation gates to `aprocalypse/validation-gates` commit status and structured labels. |
 
 ### Collisions, rules & validation gates
 
@@ -71,10 +71,10 @@ All endpoints listen on `http://127.0.0.1:8787` by default and return JSON.
 | `POST /api/repos/{repo_id}/collisions/recompute` | Recompute PR relationships across open PRs. |
 | `GET /api/rule-packs` | List built-in and custom/remote cached rule packs. |
 | `POST /api/rule-packs/import` | Import a portable YAML rule pack. |
-| `GET /api/repos/{repo_id}/rules` | Resolve `.aprocolypse/rules.yaml`, conflicts, and lockfile JSON. |
-| `PUT /api/repos/{repo_id}/rules` | Validate and save updated `.aprocolypse/rules.yaml`. |
+| `GET /api/repos/{repo_id}/rules` | Resolve `.aprocalypse/rules.yaml`, conflicts, and lockfile JSON. |
+| `PUT /api/repos/{repo_id}/rules` | Validate and save updated `.aprocalypse/rules.yaml`. |
 | `POST /api/repos/{repo_id}/rules/sync-remote` | Fetch and SHA-pin remote `github:` / HTTPS packs in `rules.lock.json`. |
-| `GET /api/repos/{repo_id}/rules/lockfile` | Return compiled `.aprocolypse/rules.lock.json`. |
+| `GET /api/repos/{repo_id}/rules/lockfile` | Return compiled `.aprocalypse/rules.lock.json`. |
 | `POST /api/repos/{repo_id}/rules/lint` | Run Layer 3 AI semantic rule-linter. |
 | `GET /api/validation-profiles` | List reusable validation gate profiles. |
 | `POST /api/validation-profiles` | Create a custom validation profile. |

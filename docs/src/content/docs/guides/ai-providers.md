@@ -3,11 +3,11 @@ title: AI providers & worktrees
 description: Use personal CLI coding agents with detached read-only git worktrees, BYO API keys, or local Ollama models.
 ---
 
-Academic and open-source maintainers often have personal coding-agent subscriptions rather than funded cloud API accounts. `aPRocolypse` routes all triage, reply drafting, and semantic rule-linting through one provider interface that supports both local CLI agents and direct HTTP APIs.
+Academic and open-source maintainers often have personal coding-agent subscriptions rather than funded cloud API accounts. `aPRocalypse` routes all triage, reply drafting, and semantic rule-linting through one provider interface that supports both local CLI agents and direct HTTP APIs.
 
 ## Local CLI coding agents (no API credits required)
 
-On startup, `aPRocolypse` checks your `PATH` (as well as `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`) for:
+On startup, `aPRocalypse` checks your `PATH` (as well as `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`) for:
 
 | Provider kind | Binary | Invocation mode |
 | :--- | :--- | :--- |
@@ -19,10 +19,10 @@ Each CLI call runs non-interactively with a 120-second timeout and instructs the
 
 ### Detached read-only git worktrees
 
-Patch hunks alone rarely show whether a PR breaks a caller three files away or violates an invariant in an untouched module. When you configure a **Local Git Clone Path** (`local_path`) for a repository (either via `--local-path` on `aprocolypse sync` or in the **Providers** tab):
+Patch hunks alone rarely show whether a PR breaks a caller three files away or violates an invariant in an untouched module. When you configure a **Local Git Clone Path** (`local_path`) for a repository (either via `--local-path` on `aprocalypse sync` or in the **Providers** tab):
 
-1. Before invoking `codex`, `claude`, or `gemini`, `aPRocolypse` checks whether `head_sha` exists locally and fetches `pull/<number>/head` from `origin` if needed.
-2. It runs `git worktree add --detach` into a temporary directory under `/tmp/aprocolypse-wt-...`.
+1. Before invoking `codex`, `claude`, or `gemini`, `aPRocalypse` checks whether `head_sha` exists locally and fetches `pull/<number>/head` from `origin` if needed.
+2. It runs `git worktree add --detach` into a temporary directory under `/tmp/aprocalypse-wt-...`.
 3. The CLI agent executes inside that worktree directory in read-only mode so it can inspect surrounding source files and test suites without modifying your main working tree.
 4. When the triage run completes or fails, a Rust RAII drop guard runs `git worktree remove --force` and removes the temporary directory.
 
@@ -39,7 +39,7 @@ For high-volume batch triage across 50+ PRs, you can configure direct HTTP adapt
 | `api_gemini` | `GEMINI_API_KEY` | `gemini-2.5-pro` |
 | `api_ollama` | *(none, local HTTP)* | `qwen2.5-coder:14b` (`http://127.0.0.1:11434`) |
 
-API keys are read from environment variables at runtime and are never written to `.aprocolypse/` repository files.
+API keys are read from environment variables at runtime and are never written to `.aprocalypse/` repository files.
 
 ## Offline heuristic engine
 

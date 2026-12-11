@@ -60,7 +60,7 @@ impl TempWorktree {
 
         let short = &head_sha[..head_sha.len().min(8)];
         let wt_path = std::env::temp_dir().join(format!(
-            "aprocolypse-wt-pr{}-{}-{}",
+            "aprocalypse-wt-pr{}-{}-{}",
             pr_number,
             short,
             &uuid::Uuid::new_v4().to_string()[..8]
@@ -108,7 +108,7 @@ mod tests {
 
     #[tokio::test]
     async fn creates_and_cleans_up_detached_worktree() {
-        let tmp = std::env::temp_dir().join(format!("aprocolypse-wt-test-{}", uuid::Uuid::new_v4()));
+        let tmp = std::env::temp_dir().join(format!("aprocalypse-wt-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
 
         let run = |args: &[&str]| {

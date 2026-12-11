@@ -339,7 +339,7 @@ pub fn parse_repo_rules_config(yaml: &str) -> Result<RepoRulesConfig> {
             ..Default::default()
         });
     }
-    serde_yaml::from_str(yaml).context("invalid .aprocolypse/rules.yaml syntax")
+    serde_yaml::from_str(yaml).context("invalid .aprocalypse/rules.yaml syntax")
 }
 
 /// Checks whether two glob lists could match overlapping paths.

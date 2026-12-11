@@ -333,8 +333,8 @@ fn parse_diff_snippet(lang: ScanLang, lines: &[&str]) -> AstFacts {
     }
     let joined = lines.join("\n");
     let wrapped = match lang {
-        ScanLang::Rust => format!("fn __aprocolypse_hunk__() {{\n{joined}\n}}\n{joined}\n"),
-        ScanLang::C | ScanLang::Cpp => format!("void __aprocolypse_hunk__() {{\n{joined}\n}}\n{joined}\n"),
+        ScanLang::Rust => format!("fn __aprocalypse_hunk__() {{\n{joined}\n}}\n{joined}\n"),
+        ScanLang::C | ScanLang::Cpp => format!("void __aprocalypse_hunk__() {{\n{joined}\n}}\n{joined}\n"),
         ScanLang::Python => {
             // Dedent minimal leading whitespace so indented diff blocks parse cleanly as Python statements
             let min_indent = lines
@@ -370,7 +370,7 @@ fn parse_diff_snippet(lang: ScanLang, lines: &[&str]) -> AstFacts {
             {
                 joined
             } else {
-                format!("fn __aprocolypse_hunk__() {{\n{joined}\n}}\n")
+                format!("fn __aprocalypse_hunk__() {{\n{joined}\n}}\n")
             }
         }
         ScanLang::C | ScanLang::Cpp => {
@@ -378,7 +378,7 @@ fn parse_diff_snippet(lang: ScanLang, lines: &[&str]) -> AstFacts {
             if trimmed.contains('{') && trimmed.contains('(') && !trimmed.starts_with("if ") {
                 joined
             } else {
-                format!("void __aprocolypse_hunk__() {{\n{joined}\n}}\n")
+                format!("void __aprocalypse_hunk__() {{\n{joined}\n}}\n")
             }
         }
         ScanLang::Python | ScanLang::R => wrapped,

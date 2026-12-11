@@ -1,9 +1,9 @@
 ---
 title: Rule pack YAML schema
-description: Complete field reference for .aprocolypse/rules.yaml, shareable RulePack files, policy slots, and rules.lock.json.
+description: Complete field reference for .aprocalypse/rules.yaml, shareable RulePack files, policy slots, and rules.lock.json.
 ---
 
-## Repository config (`.aprocolypse/rules.yaml`)
+## Repository config (`.aprocalypse/rules.yaml`)
 
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
@@ -57,7 +57,7 @@ description: Complete field reference for .aprocolypse/rules.yaml, shareable Rul
 | `bio.default_param_stability` | `explicit_migration_note` |
 | `bio.memory_budget` | `streaming_preferred` |
 
-## Lockfile (`.aprocolypse/rules.lock.json`)
+## Lockfile (`.aprocalypse/rules.lock.json`)
 
 | Field | Description |
 | :--- | :--- |

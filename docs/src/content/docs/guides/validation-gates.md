@@ -24,15 +24,15 @@ Each gate can optionally bind to an automated runner hook (`runner_kind`):
 ### Local command hook (`local_command`)
 Runs a maintainer-configured shell command (such as `cargo test`, `pytest`, `snakemake`, `nextflow`, or `hyperfine`) when you click **Run Hook** on the gate card.
 
-- If your repository has a `local_path` configured in **Providers**, `aPRocolypse` checks out the PR's `head_sha` into an isolated temporary detached git worktree, executes the command inside that worktree, and cleans up the worktree automatically when done.
-- Three environment variables are passed to the command: `APROCOLYPSE_PR_NUMBER`, `APROCOLYPSE_HEAD_SHA`, and `APROCOLYPSE_DATASET_URI`.
+- If your repository has a `local_path` configured in **Providers**, `aPRocalypse` checks out the PR's `head_sha` into an isolated temporary detached git worktree, executes the command inside that worktree, and cleans up the worktree automatically when done.
+- Three environment variables are passed to the command: `APROCALYPSE_PR_NUMBER`, `APROCALYPSE_HEAD_SHA`, and `APROCALYPSE_DATASET_URI`.
 - Commands time out after 180 seconds.
 
 ### GitHub Actions workflow hook (`github_workflow`)
 Triggers a `workflow_dispatch` event on the specified workflow file (for example, `validate-ont-hg002.yml`) via GitHub's REST API, passing `pr_number`, `head_sha`, and `dataset_uri` as workflow inputs and setting the gate status to `in_progress`.
 
 ### Metric ingestion format
-After a `local_command` finishes, `aPRocolypse` parses structured metrics from stdout and stores them directly on the gate card. Emit either key-value lines or a JSON line:
+After a `local_command` finishes, `aPRocalypse` parses structured metrics from stdout and stores them directly on the gate card. Emit either key-value lines or a JSON line:
 
 ```text
 RUNTIME_SEC=42.8
@@ -64,5 +64,5 @@ You can copy this spec directly or generate a full rule-cited comment in the **R
 ## Mirroring checks and labels to GitHub
 
 Nothing is written to GitHub automatically. When you click **Sync Check & Labels** in the PR Inspector header:
-1. `aPRocolypse` posts a GitHub commit status on `head_sha` under the context `aprocolypse/validation-gates` (`success` when all gates are passed/waived, `pending` while gates remain required).
-2. `aPRocolypse` applies structured labels reflecting the current triage lane (`triage:fast-track`, `triage:needs-validation`, `triage:algorithmic`, `triage:large-feature`, `triage:competing`, `triage:policy-violation`), gate state (`gates:passed` or `gates:required`), and collision state (`pr:collision`).
+1. `aPRocalypse` posts a GitHub commit status on `head_sha` under the context `aprocalypse/validation-gates` (`success` when all gates are passed/waived, `pending` while gates remain required).
+2. `aPRocalypse` applies structured labels reflecting the current triage lane (`triage:fast-track`, `triage:needs-validation`, `triage:algorithmic`, `triage:large-feature`, `triage:competing`, `triage:policy-violation`), gate state (`gates:passed` or `gates:required`), and collision state (`pr:collision`).

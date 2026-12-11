@@ -39,7 +39,7 @@ pub struct TriageJsonOutput {
     pub delta_summary: Option<String>,
 }
 
-const SYSTEM_TRIAGE_PROMPT: &str = r#"You are a meticulous scientific open-source software maintainer triage assistant (aPRocolypse).
+const SYSTEM_TRIAGE_PROMPT: &str = r#"You are a meticulous scientific open-source software maintainer triage assistant (aPRocalypse).
 Analyze the pull request, deterministic static scan findings, overlapping PR collisions, and active repository rules.
 Return ONLY valid JSON matching the exact schema requested — no markdown fences, no commentary outside JSON."#;
 
@@ -351,7 +351,7 @@ pub async fn test_provider(provider: &ProviderConfig) -> Result<String> {
         "cli_codex" | "cli_claude" | "cli_gemini" => {
             let reply = cli_runner::run_cli_prompt(
                 provider,
-                "Reply with exactly: APROCOLYPSE_OK",
+                "Reply with exactly: APROCALYPSE_OK",
                 None,
             )
             .await?;
@@ -361,7 +361,7 @@ pub async fn test_provider(provider: &ProviderConfig) -> Result<String> {
             let reply = api_runner::run_api_prompt(
                 provider,
                 "Connectivity check.",
-                "Reply with exactly: APROCOLYPSE_OK",
+                "Reply with exactly: APROCALYPSE_OK",
             )
             .await?;
             Ok(format!("API endpoint responded: {}", reply.lines().next().unwrap_or(&reply)))

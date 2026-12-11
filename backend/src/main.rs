@@ -64,13 +64,13 @@ mod embedded_ui {
 
 #[derive(Parser)]
 #[command(
-    name = "aprocolypse",
+    name = "aprocalypse",
     version,
     about = "Local-first PR triage dashboard for scientific open-source maintainers"
 )]
 struct Cli {
     /// Path to the local SQLite database file
-    #[arg(long, default_value = "aprocolypse.db", global = true)]
+    #[arg(long, default_value = "aprocalypse.db", global = true)]
     db: String,
 
     #[command(subcommand)]
@@ -106,7 +106,7 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("aprocolypse=info,tower_http=info")),
+                .unwrap_or_else(|_| EnvFilter::new("aprocalypse=info,tower_http=info")),
         )
         .init();
 
@@ -171,7 +171,7 @@ async fn main() -> Result<()> {
             }
 
             let addr: SocketAddr = format!("{host}:{port}").parse()?;
-            tracing::info!("aPRocolypse listening on http://{addr}");
+            tracing::info!("aPRocalypse listening on http://{addr}");
             let listener = tokio::net::TcpListener::bind(addr).await?;
             axum::serve(listener, app).await?;
         }

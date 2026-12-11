@@ -57,7 +57,7 @@ export function RulesStudio({
   const [subTab, setSubTab] = useState<'composer' | 'yaml' | 'lockfile' | 'contributing' | 'import'>('composer');
   const [importYaml, setImportYaml] = useState(SAMPLE_CUSTOM_PACK);
   const [remotePackRef, setRemotePackRef] = useState(
-    'github:COMBINE-lab/aprocolypse/examples/rnaseq-community-pack.yaml@main'
+    'github:COMBINE-lab/aprocalypse/examples/rnaseq-community-pack.yaml@main'
   );
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -211,7 +211,7 @@ export function RulesStudio({
             Composable Rule Packs & Conflict Detector
           </h2>
           <p className="text-xs text-slate-400">
-            Compose reusable scientific & bioinformatics packs into `.aprocolypse/rules.yaml` with
+            Compose reusable scientific & bioinformatics packs into `.aprocalypse/rules.yaml` with
             deterministic structural + policy-slot conflict detection and AI semantic rule-linting.
           </p>
         </div>
@@ -235,7 +235,7 @@ export function RulesStudio({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            Export .aprocolypse/rules.yaml
+            Export .aprocalypse/rules.yaml
           </button>
         </div>
       </div>
@@ -310,7 +310,7 @@ export function RulesStudio({
         {(
           [
             { id: 'composer', label: 'Pack Composer & Effective Rules', icon: <Sparkles className="w-3.5 h-3.5" /> },
-            { id: 'yaml', label: '.aprocolypse/rules.yaml', icon: <FileCode2 className="w-3.5 h-3.5" /> },
+            { id: 'yaml', label: '.aprocalypse/rules.yaml', icon: <FileCode2 className="w-3.5 h-3.5" /> },
             { id: 'lockfile', label: 'rules.lock.json', icon: <Lock className="w-3.5 h-3.5" /> },
             { id: 'import', label: 'Import / Remote Pack', icon: <PackagePlus className="w-3.5 h-3.5" /> },
             { id: 'contributing', label: 'CONTRIBUTING.md', icon: <BookOpen className="w-3.5 h-3.5" /> },
@@ -462,7 +462,7 @@ export function RulesStudio({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
-              Validate & Save .aprocolypse/rules.yaml
+              Validate & Save .aprocalypse/rules.yaml
             </button>
           </div>
         </div>
@@ -474,7 +474,7 @@ export function RulesStudio({
             <p className="text-xs text-slate-400">
               Deterministic lockfile pinning resolved commit SHAs and SHA-256 digests for all active
               built-in, local, and remote packs. Commit to{' '}
-              <code className="font-mono text-cyan-300">.aprocolypse/rules.lock.json</code>.
+              <code className="font-mono text-cyan-300">.aprocalypse/rules.lock.json</code>.
             </p>
             <button
               onClick={downloadLockfile}

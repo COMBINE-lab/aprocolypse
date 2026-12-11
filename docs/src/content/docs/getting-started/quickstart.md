@@ -3,13 +3,13 @@ title: Quickstart & demo sandbox
 description: Walk through triage lanes, collision clusters, validation hooks, and live GitHub sync.
 ---
 
-On first launch, `aPRocolypse` seeds a synthetic bioinformatics repository (`bioflow-rs/kmerkit`) with 15 open PRs in your local SQLite database. Actions in Demo Mode (safe merge, posting drafted comments, syncing GitHub status checks, running validation hooks) are simulated locally and never call GitHub.
+On first launch, `aPRocalypse` seeds a synthetic bioinformatics repository (`bioflow-rs/kmerkit`) with 15 open PRs in your local SQLite database. Actions in Demo Mode (safe merge, posting drafted comments, syncing GitHub status checks, running validation hooks) are simulated locally and never call GitHub.
 
 ## 1. Explore the triage queue
 
 Start the server and open `http://127.0.0.1:8787`.
 
-<img src="/aprocolypse/screenshot-triage-queue.png" alt="Triage Queue and PR Inspector" class="apro-shot" />
+<img src="/aprocalypse/screenshot-triage-queue.png" alt="Triage Queue and PR Inspector" class="apro-shot" />
 
 The left sidebar filters open PRs by triage lane (`Fast-Track`, `Needs Validation`, `Algorithmic`, `Large Feature`, `Competing`, `Policy Violation`) plus three operational slices:
 - **Merge-Ready Safe:** PRs that pass all five pre-flight merge guardrails.
@@ -25,7 +25,7 @@ Try inspecting three contrasting demo PRs:
 
 Switch to **Collisions** in the top bar.
 
-<img src="/aprocolypse/screenshot-collision-map.png" alt="PR Collision Map" class="apro-shot" />
+<img src="/aprocalypse/screenshot-collision-map.png" alt="PR Collision Map" class="apro-shot" />
 
 In the demo repository, three open PRs (`#203`, `#209`, and `#210`) target Issue `#142` (reverse-strand GTF-to-BED coordinate conversion), and two PRs (`#212` and `#214`) touch `src/stats/fdr.rs` without citing the same issue. Select either cluster to compare diff size, CI status, static blockers, and AI summaries side by side.
 
@@ -40,7 +40,7 @@ Switch to **Providers** and enter any `owner/repo` (for example, `COMBINE-lab/sa
 You can also sync from the command line:
 
 ```bash
-./backend/target/release/aprocolypse sync COMBINE-lab/oarfish \
+./backend/target/release/aprocalypse sync COMBINE-lab/oarfish \
   --max-prs 30 \
   --local-path /path/to/local/oarfish
 ```

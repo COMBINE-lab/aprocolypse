@@ -1,4 +1,4 @@
--- aPRocolypse initial SQLite schema (WAL mode enabled at connection time)
+-- aPRocalypse initial SQLite schema (WAL mode enabled at connection time)
 
 CREATE TABLE IF NOT EXISTS repositories (
     id TEXT PRIMARY KEY,

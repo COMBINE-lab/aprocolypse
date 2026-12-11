@@ -1,18 +1,18 @@
 ---
 title: Installation
-description: Build and run aPRocolypse locally as a single binary or in development mode.
+description: Build and run aPRocalypse locally as a single binary or in development mode.
 ---
 
-`aPRocolypse` runs locally on macOS or Linux and stores state in a single SQLite file (`aprocolypse.db`). No hosted backend or third-party GitHub App installation is required.
+`aPRocalypse` runs locally on macOS or Linux and stores state in a single SQLite file (`aprocalypse.db`). No hosted backend or third-party GitHub App installation is required.
 
 ## Precompiled binaries (GitHub Releases)
 
-Tagged releases publish standalone single binaries (with the React/TypeScript UI already embedded) for macOS Apple Silicon (`aarch64-apple-darwin`) and Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) on the [GitHub Releases](https://github.com/COMBINE-lab/aprocolypse/releases) page:
+Tagged releases publish standalone single binaries (with the React/TypeScript UI already embedded) for macOS Apple Silicon (`aarch64-apple-darwin`) and Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) on the [GitHub Releases](https://github.com/COMBINE-lab/aprocalypse/releases) page:
 
 ```bash
-tar -xzf aprocolypse-v0.2.0-aarch64-apple-darwin.tar.gz
-cd aprocolypse-v0.2.0-aarch64-apple-darwin
-./aprocolypse serve --port 8787
+tar -xzf aprocalypse-v0.2.0-aarch64-apple-darwin.tar.gz
+cd aprocalypse-v0.2.0-aarch64-apple-darwin
+./aprocalypse serve --port 8787
 ```
 
 No Rust or Node.js installation is required when running a precompiled release binary.
@@ -31,8 +31,8 @@ No Rust or Node.js installation is required when running a precompiled release b
 Compile the frontend once, then build the Rust binary with `--features embed-ui`. The compiled HTML, CSS, and JavaScript assets are embedded inside the binary via `rust-embed`.
 
 ```bash
-git clone https://github.com/COMBINE-lab/aprocolypse.git
-cd aprocolypse
+git clone https://github.com/COMBINE-lab/aprocalypse.git
+cd aprocalypse
 
 # 1. Build the frontend bundle
 cd frontend
@@ -44,10 +44,10 @@ cd ../backend
 cargo build --release --features embed-ui
 
 # 3. Launch the local dashboard
-./target/release/aprocolypse serve --port 8787
+./target/release/aprocalypse serve --port 8787
 ```
 
-Open `http://127.0.0.1:8787` in your browser. Pass `--db /path/to/aprocolypse.db` to store the SQLite database in a custom location.
+Open `http://127.0.0.1:8787` in your browser. Pass `--db /path/to/aprocalypse.db` to store the SQLite database in a custom location.
 
 ## Development mode
 
@@ -69,5 +69,5 @@ Open `http://127.0.0.1:5173`.
 ## Verifying local GitHub and CLI detection
 
 Open the **Providers** tab in the dashboard to confirm:
-1. Whether `aPRocolypse` found your GitHub credentials (`gh_cli`, `env_token`, or `saved_pat`).
+1. Whether `aPRocalypse` found your GitHub credentials (`gh_cli`, `env_token`, or `saved_pat`).
 2. Which local CLI coding agents (`codex`, `claude`, `gemini`) were detected on your `PATH`. Click **Test** on any provider card to send a one-line readiness check before running batch triage.

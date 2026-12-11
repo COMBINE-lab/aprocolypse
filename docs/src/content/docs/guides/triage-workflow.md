@@ -1,6 +1,6 @@
 ---
 title: Triage workflow & AST scanner
-description: How aPRocolypse classifies PRs, runs tree-sitter AST checks, detects collisions, and surfaces contributor provenance.
+description: How aPRocalypse classifies PRs, runs tree-sitter AST checks, detects collisions, and surfaces contributor provenance.
 ---
 
 Every PR passes through three local stages before you take any action on GitHub: deterministic AST scanning, portfolio collision analysis, and AI triage against your repository's compiled rule set.
@@ -18,7 +18,7 @@ Every PR passes through three local stages before you take any action on GitHub:
 
 ## Tree-sitter AST scientific scanner
 
-Before calling any LLM, `aPRocolypse` parses each modified source file's added and removed diff lines with [`tree-sitter`](https://tree-sitter.github.io/tree-sitter/). Five languages have built-in AST grammars:
+Before calling any LLM, `aPRocalypse` parses each modified source file's added and removed diff lines with [`tree-sitter`](https://tree-sitter.github.io/tree-sitter/). Five languages have built-in AST grammars:
 
 | Language | File extensions | AST badge |
 | :--- | :--- | :--- |
@@ -39,7 +39,7 @@ Parsing concrete syntax trees avoids false positives from comments and prose str
 
 ## Collision clustering
 
-Across all open PRs in a repository, `aPRocolypse` computes three edge types:
+Across all open PRs in a repository, `aPRocalypse` computes three edge types:
 
 1. `same_issue`: Two PRs reference the same GitHub issue number (`Fixes #142`, `Closes #142`).
 2. `duplicate_intent`: Two PRs modify overlapping files and have high lexical similarity in titles and descriptions, even when neither references an issue.
@@ -49,7 +49,7 @@ Connected components are grouped into clusters in the **Collisions** view, with 
 
 ## Contributor provenance signals
 
-During GitHub sync, `aPRocolypse` records lightweight, non-blocking context for each PR author:
+During GitHub sync, `aPRocalypse` records lightweight, non-blocking context for each PR author:
 - Repository association (`MEMBER`, `COLLABORATOR`, `CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`) and count of prior merged PRs in the repo.
 - Whether the author linked a discussed issue before opening the PR.
 - Recent 7-day cross-repository PR volume (when available from GitHub search) to flag rapid-fire drive-by submissions softly.

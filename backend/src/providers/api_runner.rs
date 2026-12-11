@@ -13,7 +13,7 @@ fn resolve_api_key(provider: &ProviderConfig, default_env: &str) -> Result<Strin
         .unwrap_or(default_env);
     std::env::var(env_name).with_context(|| {
         format!(
-            "Environment variable `{env_name}` is not set. Export it before starting aPRocolypse or switch to a local CLI agent."
+            "Environment variable `{env_name}` is not set. Export it before starting aPRocalypse or switch to a local CLI agent."
         )
     })
 }

@@ -213,7 +213,7 @@ export function ProvidersSettings({
             </button>
           </div>
           <p className="text-xs text-slate-400">
-            Pulls open PRs, diffs, CI statuses, `CONTRIBUTING.md`, and `.aprocolypse/rules.yaml`
+            Pulls open PRs, diffs, CI statuses, `CONTRIBUTING.md`, and `.aprocalypse/rules.yaml`
             privately into your local SQLite database. Nothing is posted to GitHub automatically.
           </p>
           <div className="flex gap-2">
